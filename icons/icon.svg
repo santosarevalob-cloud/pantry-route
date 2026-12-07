@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Pantry Route coffee cup icon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6b4837" />
+      <stop offset="100%" stop-color="#482e22" />
+    </linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="22" fill="url(#bg)" />
+  <rect x="33.8" y="22" width="4.4" height="9.5" rx="2.2" fill="#e8d9c8" />
+  <rect x="43.8" y="18" width="4.4" height="12.5" rx="2.2" fill="#e8d9c8" />
+  <rect x="53.8" y="22" width="4.4" height="9.5" rx="2.2" fill="#e8d9c8" />
+  <path d="M65 43h5.5a8.5 8.5 0 0 1 0 17H65" fill="none" stroke="#faf6f0" stroke-width="5.2" stroke-linecap="round" />
+  <path d="M25 39a2 2 0 0 1 2-2h38a2 2 0 0 1 2 2v16a14 14 0 0 1-14 14H39a14 14 0 0 1-14-14V39z" fill="#faf6f0" />
+  <rect x="29.5" y="40.5" width="33" height="3.5" rx="1.75" fill="#845940" />
+  <rect x="21" y="72" width="54" height="6.5" rx="3.25" fill="#e8d9c8" />
+</svg>
