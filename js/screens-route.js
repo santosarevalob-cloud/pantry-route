@@ -102,12 +102,15 @@ function renderLevelGridHtml({ item, currentVal, isReserve = false }) {
   `;
 }
 
+const expandedMachinesByFloor = new Set();
+
 function renderCountControlsHtml({ item, currentVal, targetVal, isReserve = false }) {
   const inputMode = item.allowHalfSteps ? 'decimal' : 'numeric';
   const displayVal = currentVal === null ? '' : formatAmount(currentVal, 'count');
   const stepAttr = isReserve ? 'data-reserve-step' : 'data-active-step';
   const inputAttr = isReserve ? 'data-reserve-input' : 'data-active-input';
   const stepLabel = item.allowHalfSteps ? '0.5' : '1';
+  const alreadyAtTarget = currentVal !== null && Math.abs(currentVal - targetVal) < 0.001;
 
   return `
     <div class="counter-row">
@@ -126,11 +129,127 @@ function renderCountControlsHtml({ item, currentVal, targetVal, isReserve = fals
       </div>
       ${
         !isReserve
-          ? `<button type="button" class="fill-btn" data-fill-item="${escapeHtml(item.id)}">Fill to ${escapeHtml(formatAmount(targetVal, 'count'))}</button>`
+          ? `<button type="button" class="fill-pill-btn" data-fill-item="${escapeHtml(item.id)}" ${alreadyAtTarget ? 'hidden' : ''}>Fill ${escapeHtml(formatAmount(targetVal, 'count'))}</button>`
           : ''
       }
     </div>
   `;
+}
+
+function openAddMilkDateModal({ state, floor, item, now, commit, rerender }) {
+  const addDaysStr = (days) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 12, 0, 0, 0);
+    return getLocalDateString(d);
+  };
+
+  let selectedFullness = '';
+
+  openModal({
+    title: `${item.name} — Add Date`,
+    bodyHtml: `
+      <form id="milk-date-form" class="card-stack">
+        <div class="field">
+          <div class="field-label">Quick pick date</div>
+          <div class="pick-row">
+            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(0))}">Today</button>
+            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(3))}">+3 days</button>
+            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(5))}">+5 days</button>
+            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(7))}">+7 days</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="md-date-input">Expiration date</label>
+          <input id="md-date-input" type="date" class="input" required value="${escapeHtml(getLocalDateString(now))}">
+        </div>
+
+        <div class="field">
+          <div class="field-label">How full? (optional)</div>
+          <div class="pick-row">
+            ${FULLNESS_OPTIONS.map(
+              (opt) => `<button type="button" class="pick-pill" data-full-pick="${escapeHtml(opt)}">${escapeHtml(opt)}</button>`
+            ).join('')}
+            <button type="button" class="pick-pill" data-full-pick="custom">Other %</button>
+          </div>
+        </div>
+
+        <div class="field" id="md-pct-wrap" hidden>
+          <label class="field-label" for="md-pct-input">Percent full</label>
+          <input id="md-pct-input" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="For example: 60">
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="md-qty-input">How many? (optional)</label>
+          <input id="md-qty-input" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="Leave blank if 1">
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block">Save Date</button>
+      </form>
+    `,
+    onMount(modalRoot, close) {
+      const dateInput = modalRoot.querySelector('#md-date-input');
+      const pctWrap = modalRoot.querySelector('#md-pct-wrap');
+      const pctInput = modalRoot.querySelector('#md-pct-input');
+
+      modalRoot.querySelectorAll('[data-quick-date]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          dateInput.value = btn.dataset.quickDate;
+          modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+        });
+      });
+
+      modalRoot.querySelectorAll('[data-full-pick]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.fullPick;
+          if (selectedFullness === val) {
+            selectedFullness = '';
+            btn.classList.remove('is-active');
+            pctWrap.hidden = true;
+          } else {
+            selectedFullness = val;
+            modalRoot.querySelectorAll('[data-full-pick]').forEach((b) => b.classList.remove('is-active'));
+            btn.classList.add('is-active');
+            pctWrap.hidden = val !== 'custom';
+            if (val === 'custom') pctInput.focus();
+          }
+        });
+      });
+
+      modalRoot.querySelector('#milk-date-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const dateVal = dateInput.value;
+        const qtyRaw = modalRoot.querySelector('#md-qty-input').value.replace(/[^0-9]/g, '');
+        const qtyVal = qtyRaw ? Number(qtyRaw) : null;
+
+        let fullnessVal = null;
+        if (selectedFullness === 'custom') {
+          const p = pctInput.value.replace(/[^0-9]/g, '');
+          if (p) fullnessVal = `${Math.min(100, Number(p))}%`;
+        } else if (selectedFullness) {
+          fullnessVal = selectedFullness;
+        }
+
+        const added = addLocationExpiration(
+          state,
+          floor.id,
+          item.id,
+          dateVal,
+          qtyVal,
+          fullnessVal,
+          new Date()
+        );
+        if (!added) {
+          showToast('Please enter a valid expiration date');
+          return;
+        }
+        await commit();
+        close();
+        showToast('Expiration date saved');
+        rerender();
+      });
+    },
+  });
 }
 
 /**
@@ -629,9 +748,7 @@ export function renderFloorDetailScreen({
   const cartBadge =
     floor.needsCart === 'yes'
       ? `<span class="pill pill-info">${ICONS.cart} Needs cart</span>`
-      : floor.needsCart === 'no'
-      ? `<span class="pill">No cart</span>`
-      : `<span class="pill pill-gray">Cart: Not sure</span>`;
+      : '';
 
   const pinnedNoteHtml = floor.notes?.trim()
     ? `
@@ -642,8 +759,14 @@ export function renderFloorDetailScreen({
     `
     : '';
 
-  // Machines on this floor
-  const machinesHtml = floor.machines.length
+  // Compact collapsible Machines card (tap to expand; tap any machine row to edit/confirm)
+  const machinesExpanded = expandedMachinesByFloor.has(floor.id);
+  const unconfirmedCount = floor.machines.filter((m) => !m.confirmed).length;
+  const machineNamesSummary = floor.machines.length
+    ? floor.machines.map((m) => m.name).join(', ')
+    : 'None added yet';
+
+  const machineRowsHtml = floor.machines.length
     ? floor.machines
         .map((m) => {
           const mt = typeMap.get(m.typeId);
@@ -651,159 +774,56 @@ export function renderFloorDetailScreen({
           const confPill = m.confirmed
             ? `<span class="pill pill-green">Confirmed</span>`
             : `<span class="pill pill-orange">Unconfirmed</span>`;
-          const milkParts = [];
+          const extras = [];
           if (m.milkLevelPct !== null && m.milkLevelPct !== undefined) {
-            milkParts.push(`Milk: ${m.milkLevelPct}%`);
+            extras.push(`Milk ${m.milkLevelPct}%`);
           }
           if (m.milkExpirationDate) {
             const cls = classifyExpiration(m.milkExpirationDate, expiringSoonDays, now);
-            milkParts.push(`Exp: ${formatLocalDate(m.milkExpirationDate)}${cls ? ` (${cls.label})` : ''}`);
+            extras.push(`Exp ${formatLocalDate(m.milkExpirationDate)}${cls ? ` (${cls.label})` : ''}`);
           }
-          const taskSummary =
-            m.tasks.length > 0
-              ? `${m.tasks.length} cleaning ${m.tasks.length === 1 ? 'task' : 'tasks'}`
-              : 'No cleaning tasks';
-
+          if (m.tasks.length) {
+            extras.push(`${m.tasks.length} ${m.tasks.length === 1 ? 'task' : 'tasks'}`);
+          }
           return `
-            <div class="machine-card">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <div>
-                  <div style="font-weight:700">${escapeHtml(m.name)}</div>
-                  <div class="small muted">${escapeHtml(typeName)} • ${escapeHtml(taskSummary)}</div>
-                </div>
-                <div class="pill-row">${confPill}</div>
+            <button type="button" class="machine-row-btn" data-edit-machine="${escapeHtml(m.id)}">
+              <div style="min-width:0;flex:1">
+                <div style="font-weight:700">${escapeHtml(m.name)} <span class="small muted">(${escapeHtml(typeName)})</span></div>
+                ${extras.length ? `<div class="small muted">${escapeHtml(extras.join(' • '))}</div>` : ''}
               </div>
-              ${milkParts.length ? `<div class="small">${escapeHtml(milkParts.join(' • '))}</div>` : ''}
-              ${m.notes ? `<div class="small muted">${escapeHtml(m.notes)}</div>` : ''}
-              <div class="btn-row">
-                ${
-                  !m.confirmed
-                    ? `<button type="button" class="btn btn-ok btn-compact" data-confirm-machine="${escapeHtml(m.id)}">Confirm</button>`
-                    : ''
-                }
-                <button type="button" class="btn btn-secondary btn-compact" data-edit-machine="${escapeHtml(m.id)}">Edit Machine</button>
+              <div class="pill-row">
+                ${confPill}
+                <span aria-hidden="true" style="font-weight:700;color:var(--text-muted)">›</span>
               </div>
-            </div>
+            </button>
           `;
         })
         .join('')
     : `<div class="small muted">No machines listed on this floor yet.</div>`;
 
-  // Expiration dates section (shelf entries + machine milk entries)
-  const expTrackingItems = state.items.filter(
-    (item) => item.tracksExpiration && isItemEnabledOnLocation(floor, item, categoryMap)
-  );
-
-  const shelfExpRows = floor.expirations
-    .map((exp) => {
-      const item = itemMap.get(exp.itemId);
-      const itemName = item ? item.name : 'Removed item';
-      const status = classifyExpiration(exp.date, expiringSoonDays, now);
-      let rowClass = 'exp-row';
-      let pill = '<span class="pill pill-green">OK</span>';
-
-      if (status?.status === 'expired') {
-        rowClass = 'exp-row is-expired';
-        pill = `<span class="pill pill-red">EXPIRED</span>`;
-      } else if (status?.status === 'expiring_soon') {
-        rowClass = 'exp-row is-soon';
-        pill = `<span class="pill pill-orange">EXPIRING</span>`;
+  const machinesSectionHtml = `
+    <section class="card card-stack" style="padding:12px 14px">
+      <button type="button" class="collapse-toggle-btn" id="btn-toggle-machines" aria-expanded="${machinesExpanded ? 'true' : 'false'}">
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:700">Machines (${floor.machines.length})${unconfirmedCount ? ` • <span style="color:var(--orange-text)">${unconfirmedCount} unconfirmed</span>` : ''}</div>
+          ${!machinesExpanded ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(machineNamesSummary)}</div>` : ''}
+        </div>
+        <span class="pill">${machinesExpanded ? 'Hide' : 'Show'}</span>
+      </button>
+      ${
+        machinesExpanded
+          ? `
+            <div class="card-stack" style="padding-top:6px">
+              ${machineRowsHtml}
+              <button type="button" class="btn btn-secondary btn-compact" id="btn-add-machine">+ Add Machine</button>
+            </div>
+          `
+          : ''
       }
+    </section>
+  `;
 
-      const details = [
-        formatLocalDate(exp.date),
-        exp.fullness ? exp.fullness : null,
-        exp.qty ? `Qty ${exp.qty}` : null,
-      ]
-        .filter(Boolean)
-        .join(' • ');
-
-      return `
-        <div class="${rowClass}">
-          <div style="min-width:0;flex:1">
-            <div style="font-weight:700">${escapeHtml(itemName)} — ${escapeHtml(details)}</div>
-            <div class="small muted">${escapeHtml(status ? status.label : '')}</div>
-          </div>
-          <div class="btn-row" style="align-items:center;flex-wrap:nowrap">
-            ${pill}
-            <button type="button" class="btn btn-danger btn-compact" data-del-exp="${escapeHtml(exp.id)}">Delete</button>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  const machineMilkRows = floor.machines
-    .filter((m) => m.milkExpirationDate)
-    .map((m) => {
-      const status = classifyExpiration(m.milkExpirationDate, expiringSoonDays, now);
-      let rowClass = 'exp-row';
-      let pill = '<span class="pill pill-green">OK</span>';
-      if (status?.status === 'expired') {
-        rowClass = 'exp-row is-expired';
-        pill = '<span class="pill pill-red">EXPIRED</span>';
-      } else if (status?.status === 'expiring_soon') {
-        rowClass = 'exp-row is-soon';
-        pill = '<span class="pill pill-orange">EXPIRING</span>';
-      }
-      const pctText = m.milkLevelPct !== null && m.milkLevelPct !== undefined ? ` • ${m.milkLevelPct}%` : '';
-      return `
-        <div class="${rowClass}">
-          <div style="min-width:0;flex:1">
-            <div style="font-weight:700">${escapeHtml(m.name)} (in machine) — ${escapeHtml(formatLocalDate(m.milkExpirationDate))}${escapeHtml(pctText)}</div>
-            <div class="small muted">${escapeHtml(status ? status.label : '')}</div>
-          </div>
-          <div class="btn-row" style="align-items:center;flex-wrap:nowrap">
-            ${pill}
-            <button type="button" class="btn btn-secondary btn-compact" data-edit-machine="${escapeHtml(m.id)}">Edit</button>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  const addExpFormHtml = expTrackingItems.length
-    ? `
-      <form id="add-exp-form" class="card-stack" style="margin-top:6px;padding-top:12px;border-top:1px solid var(--border)">
-        <div class="field-label">Add expiration date</div>
-        <div class="field">
-          <label class="small muted" for="exp-item-select">Item</label>
-          <select id="exp-item-select" class="select">
-            ${expTrackingItems
-              .map((it) => `<option value="${escapeHtml(it.id)}">${escapeHtml(it.name)}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="form-grid-2">
-          <div class="field">
-            <label class="small muted" for="exp-date-input">Date</label>
-            <input id="exp-date-input" type="date" class="input" required value="${escapeHtml(getLocalDateString(now))}">
-          </div>
-          <div class="field">
-            <label class="small muted" for="exp-qty-input">Qty (optional)</label>
-            <input id="exp-qty-input" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="Optional">
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div class="field">
-            <label class="small muted" for="exp-fullness-select">Fullness (optional)</label>
-            <select id="exp-fullness-select" class="select">
-              <option value="">None</option>
-              ${FULLNESS_OPTIONS.map((opt) => `<option value="${escapeHtml(opt)}">${escapeHtml(opt)}</option>`).join('')}
-              <option value="custom">Custom %</option>
-            </select>
-          </div>
-          <div class="field" id="exp-pct-wrap" hidden>
-            <label class="small muted" for="exp-fullness-pct">Percent</label>
-            <input id="exp-fullness-pct" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="e.g. 60">
-          </div>
-        </div>
-        <button type="submit" class="btn btn-primary btn-block">Add Expiration Date</button>
-      </form>
-    `
-    : `<div class="small muted">No expiration-tracked items are enabled on this floor.</div>`;
-
-  // Category & Item Cards
+  // Category & Item Cards (Milk dates live directly inside each Milk card!)
   const categoriesHtml = state.categories
     .map((cat) => {
       const catItems = state.items.filter(
@@ -825,21 +845,19 @@ export function renderFloorDetailScreen({
           let activeBodyHtml = '';
           if (entry.alwaysBring) {
             activeBodyHtml = `
-              <div class="banner banner-info" style="padding:10px 12px">
-                <div class="small"><strong>Always bring</strong> — no counting needed. Adds ${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))} ${escapeHtml(item.unit || 'units')} to the Bring List every day.</div>
-              </div>
+              <div class="small muted">Always bring <strong>${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))} ${escapeHtml(item.unit || 'units')}</strong> every day (tap item name to change).</div>
             `;
           } else if (isLevel) {
             activeBodyHtml = `
               <div>
-                <div class="stock-sub-label">Active (on counter)</div>
+                ${entry.reserveEnabled ? '<div class="stock-sub-label">Active (on counter)</div>' : ''}
                 ${renderLevelGridHtml({ item, currentVal: entry.activeCount, isReserve: false })}
               </div>
             `;
           } else {
             activeBodyHtml = `
               <div>
-                <div class="stock-sub-label">Active (on counter)${item.allowHalfSteps ? ' • half steps' : ''}</div>
+                ${entry.reserveEnabled ? '<div class="stock-sub-label">Active (on counter)</div>' : ''}
                 ${renderCountControlsHtml({
                   item,
                   currentVal: entry.activeCount,
@@ -863,7 +881,7 @@ export function renderFloorDetailScreen({
             reserveHtml = `
               <div class="reserve-box">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                  <span class="stock-sub-label" style="margin:0">Floor Reserve (target ${escapeHtml(isLevel ? 'Full' : formatAmount(entry.reserveTarget, 'count'))})</span>
+                  <span class="stock-sub-label" style="margin:0">Reserve (target ${escapeHtml(isLevel ? 'Full' : formatAmount(entry.reserveTarget, 'count'))})</span>
                   <span data-reserve-pill="${escapeHtml(item.id)}">${reserveBadgeHtml(resStatus)}</span>
                 </div>
                 ${resBody}
@@ -871,26 +889,67 @@ export function renderFloorDetailScreen({
             `;
           }
 
+          // Inline Expiration Dates directly inside Milk / expiration-tracked cards
+          let milkDatesHtml = '';
+          if (item.tracksExpiration) {
+            const itemExps = floor.expirations.filter((exp) => exp.itemId === item.id);
+            const expRowsHtml = itemExps
+              .map((exp) => {
+                const expStatus = classifyExpiration(exp.date, expiringSoonDays, now);
+                let rowClass = 'milk-date-row';
+                if (expStatus?.status === 'expired') rowClass = 'milk-date-row is-expired';
+                else if (expStatus?.status === 'expiring_soon') rowClass = 'milk-date-row is-soon';
+
+                const mainText = [
+                  formatLocalDate(exp.date),
+                  exp.fullness || null,
+                  exp.qty ? `Qty ${exp.qty}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' • ');
+
+                return `
+                  <div class="${rowClass}">
+                    <div style="min-width:0;flex:1">
+                      <div style="font-weight:700;font-size:0.93rem">${escapeHtml(mainText)}</div>
+                      <div class="small muted">${escapeHtml(expStatus ? expStatus.label : '')}</div>
+                    </div>
+                    <button type="button" class="date-del-x" data-del-exp="${escapeHtml(exp.id)}" aria-label="Delete ${escapeHtml(item.name)} date">×</button>
+                  </div>
+                `;
+              })
+              .join('');
+
+            milkDatesHtml = `
+              <div class="milk-dates-strip">
+                <div class="milk-dates-head">
+                  <span class="small muted" style="font-weight:600">${itemExps.length ? `Dates (${itemExps.length})` : 'No dates saved'}</span>
+                  <button type="button" class="date-add-btn" data-add-exp="${escapeHtml(item.id)}">+ Add date</button>
+                </div>
+                ${expRowsHtml}
+              </div>
+            `;
+          }
+
           return `
             <div class="item-card ${stripeClass}" data-item-card="${escapeHtml(item.id)}">
               <div class="item-top">
-                <div>
-                  <div class="item-name">${escapeHtml(item.name)}${exampleTag}</div>
-                  <div class="item-meta">${escapeHtml(item.unit || 'units')}${
-            !entry.alwaysBring && !isLevel
-              ? ` • Target ${formatAmount(entry.activeTarget, 'count')} • Low ≤ ${formatAmount(entry.activeLowAt, 'count')}`
-              : !entry.alwaysBring && isLevel
-              ? ` • Level mode`
-              : ''
+                <button type="button" class="item-head-btn" data-item-options="${escapeHtml(item.id)}">
+                  <div style="min-width:0">
+                    <div class="item-name">${escapeHtml(item.name)}${exampleTag}</div>
+                    <div class="item-meta">${escapeHtml(item.unit || 'units')}${
+            !entry.alwaysBring && !isLevel ? ` • Target ${formatAmount(entry.activeTarget, 'count')}` : ''
           }</div>
-                </div>
-                <div class="pill-row">
-                  <span data-status-pill="${escapeHtml(item.id)}">${badge}</span>
-                  <button type="button" class="btn btn-secondary btn-compact" data-item-options="${escapeHtml(item.id)}">Options</button>
-                </div>
+                  </div>
+                  <div class="pill-row">
+                    <span data-status-pill="${escapeHtml(item.id)}">${badge}</span>
+                    <span class="item-more-dot" aria-label="More options">•••</span>
+                  </div>
+                </button>
               </div>
               ${activeBodyHtml}
               ${reserveHtml}
+              ${milkDatesHtml}
             </div>
           `;
         })
@@ -928,34 +987,19 @@ export function renderFloorDetailScreen({
           <div class="progress-fill" style="width:${progressPct}%"></div>
         </div>
         <div class="btn-row">
-          <button type="button" class="btn btn-primary" style="flex:1" id="btn-mark-floor-checked">
+          <button type="button" class="btn btn-primary" style="flex:2" id="btn-mark-floor-checked">
             Mark Floor Checked
           </button>
           <button type="button" class="btn btn-secondary" style="flex:1" id="btn-fill-all-floor">
-            Fill All to Target
+            Fill All
           </button>
         </div>
       </div>
 
       ${pinnedNoteHtml}
+      ${machinesSectionHtml}
 
-      <section class="card card-stack">
-        <div class="section-heading" style="margin-top:0">
-          <span>Machines (${floor.machines.length})</span>
-          <button type="button" class="btn btn-secondary btn-compact" id="btn-add-machine">+ Add Machine</button>
-        </div>
-        <div class="card-stack">${machinesHtml}</div>
-      </section>
-
-      <section class="card card-stack" id="floor-expirations-section">
-        <h3 class="section-heading" style="margin-top:0">Expiration Dates</h3>
-        <div class="card-stack">
-          ${shelfExpRows || machineMilkRows ? `${shelfExpRows}${machineMilkRows}` : `<div class="small muted">No expiration dates tracked on this floor yet.</div>`}
-        </div>
-        ${addExpFormHtml}
-      </section>
-
-      ${categoriesHtml || '<div class="card">No items enabled for this floor yet. Add a machine or open Floor Info to enable items.</div>'}
+      ${categoriesHtml || '<div class="card">No items enabled for this floor yet. Open Machines or Floor Info to enable items.</div>'}
 
       <section class="card card-stack">
         <label class="field-label" for="floor-notes-box">Floor Notes</label>
@@ -968,6 +1012,12 @@ export function renderFloorDetailScreen({
       if (editBtn) {
         editBtn.addEventListener('click', () => navigate(`settings-floor:${floor.id}`));
       }
+
+      root.querySelector('#btn-toggle-machines').addEventListener('click', () => {
+        if (expandedMachinesByFloor.has(floor.id)) expandedMachinesByFloor.delete(floor.id);
+        else expandedMachinesByFloor.add(floor.id);
+        rerender();
+      });
 
       root.querySelector('#btn-mark-floor-checked').addEventListener('click', async () => {
         markLocationChecked(state, floor.id, new Date());
@@ -991,25 +1041,52 @@ export function renderFloorDetailScreen({
         rerender();
       });
 
-      root.querySelector('#btn-add-machine').addEventListener('click', () => {
-        openMachineEditorModal({ state, floor, machine: null, commit, rerender });
-      });
-
-      root.querySelectorAll('[data-confirm-machine]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const m = floor.machines.find((x) => x.id === btn.dataset.confirmMachine);
-          if (!m) return;
-          m.confirmed = true;
-          await commit();
-          showToast(`${m.name} confirmed`);
-          rerender();
+      const addMachineBtn = root.querySelector('#btn-add-machine');
+      if (addMachineBtn) {
+        addMachineBtn.addEventListener('click', () => {
+          openMachineEditorModal({ state, floor, machine: null, commit, rerender });
         });
-      });
+      }
 
       root.querySelectorAll('[data-edit-machine]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const m = floor.machines.find((x) => x.id === btn.dataset.editMachine);
           if (m) openMachineEditorModal({ state, floor, machine: m, commit, rerender });
+        });
+      });
+
+      // Inline Milk Expiration Date add & delete
+      root.querySelectorAll('[data-add-exp]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = itemMap.get(btn.dataset.addExp);
+          if (item) {
+            openAddMilkDateModal({
+              state,
+              floor,
+              item,
+              now: new Date(),
+              commit,
+              rerender,
+            });
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-del-exp]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const expId = btn.dataset.delExp;
+          const exp = floor.expirations.find((x) => x.id === expId);
+          const item = exp ? itemMap.get(exp.itemId) : null;
+          const ok = await confirmAction({
+            title: 'Delete expiration date?',
+            message: `Remove ${item ? item.name : 'this'} expiration date (${exp ? formatLocalDate(exp.date) : ''})?`,
+            confirmLabel: 'Delete Date',
+          });
+          if (!ok) return;
+          deleteLocationExpiration(state, floor.id, expId);
+          await commit();
+          showToast('Expiration date deleted');
+          rerender();
         });
       });
 
@@ -1035,7 +1112,7 @@ export function renderFloorDetailScreen({
         });
       });
 
-      // Active level segmented buttons
+      // Active level buttons
       root.querySelectorAll('[data-active-level]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
@@ -1046,7 +1123,7 @@ export function renderFloorDetailScreen({
         });
       });
 
-      // Reserve level segmented buttons
+      // Reserve level buttons
       root.querySelectorAll('[data-reserve-level]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
@@ -1057,7 +1134,7 @@ export function renderFloorDetailScreen({
         });
       });
 
-      // Active numeric input (in-place card update so nearby buttons never lose taps)
+      // Active numeric input (in-place update)
       root.querySelectorAll('[data-active-input]').forEach((input) => {
         input.addEventListener('focus', () => input.select());
         input.addEventListener('keydown', (e) => {
@@ -1068,9 +1145,6 @@ export function renderFloorDetailScreen({
           const itemObj = itemMap.get(itemId);
           const cleaned = input.value.trim().replace(/[^0-9.]/g, '');
           const nextCount = cleaned === '' ? null : Number(cleaned);
-          if (nextCount !== null && !Number.isFinite(nextCount)) {
-            input.value = '';
-          }
           setLocationItemCount(state, floor.id, itemId, nextCount, new Date());
           await commit();
 
@@ -1080,6 +1154,10 @@ export function renderFloorDetailScreen({
             input.value = entry.activeCount === null ? '' : formatAmount(entry.activeCount, 'count');
             const card = root.querySelector(`[data-item-card="${CSS.escape(itemId)}"]`);
             const pillWrap = root.querySelector(`[data-status-pill="${CSS.escape(itemId)}"]`);
+            const fillBtn = root.querySelector(`[data-fill-item="${CSS.escape(itemId)}"]`);
+            if (fillBtn) {
+              fillBtn.hidden = entry.activeCount !== null && Math.abs(entry.activeCount - entry.activeTarget) < 0.001;
+            }
             if (card && pillWrap) {
               card.classList.remove(
                 'status-stripe-red',
@@ -1134,7 +1212,7 @@ export function renderFloorDetailScreen({
         });
       });
 
-      // Per-floor item Options modal (Targets, Reserve, Always Bring, Reset, Hide)
+      // Simplified, user-friendly Item Options sheet (tapped from item header)
       root.querySelectorAll('[data-item-options]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const itemId = btn.dataset.itemOptions;
@@ -1142,71 +1220,84 @@ export function renderFloorDetailScreen({
           if (!item) return;
           const entry = getLocationItemEntry(floor, item);
           const isLevel = item.trackMode === 'level';
+          const stepAmt = item.allowHalfSteps ? 0.5 : 1;
+
+          const stepperHtml = (id, label, val) => `
+            <div class="field">
+              <div class="field-label">${escapeHtml(label)}</div>
+              <div class="counter-controls">
+                <button type="button" class="step-btn" data-opt-step="${id}" data-delta="${-stepAmt}">−</button>
+                <input id="${id}" type="text" inputmode="decimal" class="count-input" value="${val}">
+                <button type="button" class="step-btn" data-opt-step="${id}" data-delta="${stepAmt}">+</button>
+              </div>
+            </div>
+          `;
 
           openModal({
-            title: `${item.name} (${formatLocationTitle(floor)})`,
+            title: `${item.name} — ${formatLocationTitle(floor)}`,
             bodyHtml: `
               <form id="item-opt-form" class="card-stack">
-                <label class="switch-row">
-                  <div>
-                    <div class="field-label">Always bring (no counting needed)</div>
-                    <div class="small muted">Appears on the Bring List every day automatically.</div>
-                  </div>
-                  <input id="opt-always-bring" type="checkbox" class="switch-input" ${entry.alwaysBring ? 'checked' : ''}>
-                </label>
-
-                <div class="field" id="opt-always-qty-wrap" ${entry.alwaysBring ? '' : 'hidden'}>
-                  <label class="field-label" for="opt-always-qty">Daily amount to bring</label>
-                  <input id="opt-always-qty" type="text" inputmode="decimal" class="input" value="${entry.alwaysBringQty}">
+                <div id="opt-count-settings" class="card-stack" ${entry.alwaysBring || isLevel ? 'hidden' : ''}>
+                  ${stepperHtml('opt-target', 'Full target (how many should be here)', entry.activeTarget)}
+                  ${stepperHtml('opt-low', 'Low alert when at or below', entry.activeLowAt)}
                 </div>
 
-                <div class="form-grid-2" id="opt-active-thresholds" ${entry.alwaysBring ? 'hidden' : ''}>
-                  <div class="field">
-                    <label class="field-label" for="opt-target">Active target</label>
-                    <input id="opt-target" type="text" inputmode="decimal" class="input" value="${entry.activeTarget}" ${isLevel ? 'disabled' : ''}>
+                <label class="switch-row">
+                  <div>
+                    <div class="field-label">Keep floor Reserve (backup stock)</div>
+                    <div class="small muted">Track extra stock stored in a cabinet on this floor.</div>
                   </div>
-                  <div class="field">
-                    <label class="field-label" for="opt-low">Active low ≤</label>
-                    <input id="opt-low" type="text" inputmode="decimal" class="input" value="${entry.activeLowAt}" ${isLevel ? 'disabled' : ''}>
-                  </div>
+                  <input id="opt-reserve-on" type="checkbox" class="switch-input" ${entry.reserveEnabled ? 'checked' : ''} ${entry.alwaysBring ? 'disabled' : ''}>
+                </label>
+
+                <div id="opt-reserve-thresholds" class="card-stack" ${entry.reserveEnabled && !entry.alwaysBring && !isLevel ? '' : 'hidden'}>
+                  ${stepperHtml('opt-res-target', 'Reserve full target', entry.reserveTarget)}
+                  ${stepperHtml('opt-res-low', 'Reserve low at or below', entry.reserveLowAt)}
                 </div>
 
                 <label class="switch-row" style="padding-top:6px;border-top:1px solid var(--border)">
                   <div>
-                    <div class="field-label">Track floor Reserve?</div>
-                    <div class="small muted">Backup stock kept in a cabinet on this floor.</div>
+                    <div class="field-label">Always bring every day</div>
+                    <div class="small muted">Skip counting and put on Bring List automatically.</div>
                   </div>
-                  <input id="opt-reserve-on" type="checkbox" class="switch-input" ${entry.reserveEnabled ? 'checked' : ''}>
+                  <input id="opt-always-bring" type="checkbox" class="switch-input" ${entry.alwaysBring ? 'checked' : ''}>
                 </label>
 
-                <div class="form-grid-2" id="opt-reserve-thresholds" ${entry.reserveEnabled ? '' : 'hidden'}>
-                  <div class="field">
-                    <label class="field-label" for="opt-res-target">Reserve target</label>
-                    <input id="opt-res-target" type="text" inputmode="decimal" class="input" value="${entry.reserveTarget}" ${isLevel ? 'disabled' : ''}>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="opt-res-low">Reserve low ≤</label>
-                    <input id="opt-res-low" type="text" inputmode="decimal" class="input" value="${entry.reserveLowAt}" ${isLevel ? 'disabled' : ''}>
-                  </div>
+                <div id="opt-always-qty-wrap" ${entry.alwaysBring ? '' : 'hidden'}>
+                  ${stepperHtml('opt-always-qty', 'Amount to bring each day', entry.alwaysBringQty)}
                 </div>
 
-                <button type="submit" class="btn btn-primary btn-block">Save Options</button>
-                <button type="button" id="opt-clear-counts" class="btn btn-secondary btn-block">Reset to "Not counted yet"</button>
-                <button type="button" id="opt-hide-item" class="btn btn-danger btn-block">Turn Off on This Floor</button>
+                <button type="submit" class="btn btn-primary btn-block">Save</button>
+                <div class="btn-row">
+                  <button type="button" id="opt-clear-counts" class="btn btn-secondary btn-compact" style="flex:1">Reset to Not Counted</button>
+                  <button type="button" id="opt-hide-item" class="btn btn-danger btn-compact" style="flex:1">Hide on Floor</button>
+                </div>
               </form>
             `,
             onMount(modalRoot, close) {
               const alwaysBox = modalRoot.querySelector('#opt-always-bring');
               const resBox = modalRoot.querySelector('#opt-reserve-on');
 
-              alwaysBox.addEventListener('change', () => {
-                modalRoot.querySelector('#opt-always-qty-wrap').hidden = !alwaysBox.checked;
-                modalRoot.querySelector('#opt-active-thresholds').hidden = alwaysBox.checked;
+              modalRoot.querySelectorAll('[data-opt-step]').forEach((sBtn) => {
+                sBtn.addEventListener('click', () => {
+                  const targetInput = modalRoot.querySelector(`#${sBtn.dataset.optStep}`);
+                  const delta = Number(sBtn.dataset.delta);
+                  const cur = Number(targetInput.value) || 0;
+                  const min = sBtn.dataset.optStep === 'opt-always-qty' ? 1 : 0;
+                  targetInput.value = String(Math.max(min, Math.round((cur + delta) * 10) / 10));
+                });
               });
 
-              resBox.addEventListener('change', () => {
-                modalRoot.querySelector('#opt-reserve-thresholds').hidden = !resBox.checked;
-              });
+              const syncVisibility = () => {
+                modalRoot.querySelector('#opt-always-qty-wrap').hidden = !alwaysBox.checked;
+                modalRoot.querySelector('#opt-count-settings').hidden = alwaysBox.checked || isLevel;
+                resBox.disabled = alwaysBox.checked;
+                modalRoot.querySelector('#opt-reserve-thresholds').hidden =
+                  !resBox.checked || alwaysBox.checked || isLevel;
+              };
+
+              alwaysBox.addEventListener('change', syncVisibility);
+              resBox.addEventListener('change', syncVisibility);
 
               modalRoot.querySelector('#item-opt-form').addEventListener('submit', async (e) => {
                 e.preventDefault();
@@ -1215,13 +1306,13 @@ export function renderFloorDetailScreen({
                   alwaysBringQty: Number(modalRoot.querySelector('#opt-always-qty').value) || 1,
                   activeTarget: isLevel ? 1 : Number(modalRoot.querySelector('#opt-target').value),
                   activeLowAt: isLevel ? 0.25 : Number(modalRoot.querySelector('#opt-low').value),
-                  reserveEnabled: resBox.checked,
+                  reserveEnabled: !alwaysBox.checked && resBox.checked,
                   reserveTarget: isLevel ? 1 : Number(modalRoot.querySelector('#opt-res-target').value),
                   reserveLowAt: isLevel ? 0.25 : Number(modalRoot.querySelector('#opt-res-low').value),
                 });
                 await commit();
                 close();
-                showToast('Options saved');
+                showToast('Saved');
                 rerender();
               });
 
@@ -1247,73 +1338,6 @@ export function renderFloorDetailScreen({
               });
             },
           });
-        });
-      });
-
-      // Expiration form fullness custom % toggle
-      const fullnessSelect = root.querySelector('#exp-fullness-select');
-      const pctWrap = root.querySelector('#exp-pct-wrap');
-      if (fullnessSelect && pctWrap) {
-        fullnessSelect.addEventListener('change', () => {
-          pctWrap.hidden = fullnessSelect.value !== 'custom';
-        });
-      }
-
-      // Add expiration date
-      const expForm = root.querySelector('#add-exp-form');
-      if (expForm) {
-        expForm.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          const itemId = root.querySelector('#exp-item-select').value;
-          const dateVal = root.querySelector('#exp-date-input').value;
-          const qtyRaw = root.querySelector('#exp-qty-input').value.trim();
-          const qtyVal = qtyRaw ? Number(qtyRaw.replace(/[^0-9]/g, '')) : null;
-
-          let fullnessVal = null;
-          if (fullnessSelect) {
-            if (fullnessSelect.value === 'custom') {
-              const p = root.querySelector('#exp-fullness-pct').value.replace(/[^0-9]/g, '');
-              if (p) fullnessVal = `${Math.min(100, Number(p))}%`;
-            } else if (fullnessSelect.value) {
-              fullnessVal = fullnessSelect.value;
-            }
-          }
-
-          const added = addLocationExpiration(
-            state,
-            floor.id,
-            itemId,
-            dateVal,
-            qtyVal,
-            fullnessVal,
-            new Date()
-          );
-          if (!added) {
-            showToast('Please enter a valid expiration date');
-            return;
-          }
-          await commit();
-          showToast('Expiration date added');
-          rerender();
-        });
-      }
-
-      // Delete expiration date (confirm first)
-      root.querySelectorAll('[data-del-exp]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const expId = btn.dataset.delExp;
-          const exp = floor.expirations.find((x) => x.id === expId);
-          const item = exp ? itemMap.get(exp.itemId) : null;
-          const ok = await confirmAction({
-            title: 'Delete expiration date?',
-            message: `Remove ${item ? item.name : 'this'} expiration date (${exp ? formatLocalDate(exp.date) : ''})?`,
-            confirmLabel: 'Delete Date',
-          });
-          if (!ok) return;
-          deleteLocationExpiration(state, floor.id, expId);
-          await commit();
-          showToast('Expiration date deleted');
-          rerender();
         });
       });
 

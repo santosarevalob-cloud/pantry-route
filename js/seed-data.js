@@ -99,7 +99,7 @@ export function createSeedCategories() {
 
 export function createSeedItems() {
   return [
-    // Milk (tracks expiration, Morning, Count with half steps)
+    // Milk (tracks expiration, Morning, Count with half steps, target 1 / low 0.5)
     {
       id: 'item-whole-milk',
       name: 'Whole',
@@ -110,8 +110,8 @@ export function createSeedItems() {
       tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'morning',
-      defaultTarget: 2,
-      defaultLowAt: 1,
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
       isExample: false,
     },
     {
@@ -124,8 +124,8 @@ export function createSeedItems() {
       tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'morning',
-      defaultTarget: 2,
-      defaultLowAt: 1,
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
       isExample: false,
     },
     {
@@ -138,8 +138,8 @@ export function createSeedItems() {
       tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'morning',
-      defaultTarget: 2,
-      defaultLowAt: 1,
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
       isExample: false,
     },
     {
@@ -152,8 +152,8 @@ export function createSeedItems() {
       tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'morning',
-      defaultTarget: 2,
-      defaultLowAt: 1,
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
       isExample: false,
     },
     {
@@ -166,8 +166,8 @@ export function createSeedItems() {
       tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'morning',
-      defaultTarget: 2,
-      defaultLowAt: 1,
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
       isExample: false,
     },
     {
@@ -180,8 +180,8 @@ export function createSeedItems() {
       tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'morning',
-      defaultTarget: 2,
-      defaultLowAt: 1,
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
       isExample: false,
     },
 

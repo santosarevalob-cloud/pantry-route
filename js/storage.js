@@ -275,8 +275,45 @@ function upgradeFromV1ToV2(input) {
   return input;
 }
 
+const MILK_STARTER_IDS = new Set([
+  'item-whole-milk',
+  'item-2pct-milk',
+  'item-oat-milk',
+  'item-almond-milk',
+  'item-soy-milk',
+  'item-half-and-half',
+]);
+
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v2.
+ * Upgrades v2 data to v3: sets Milk starter defaults to target 1 and low <= 0.5
+ * unless the user already customized them.
+ */
+function upgradeFromV2ToV3(input) {
+  if (Array.isArray(input.items)) {
+    for (const it of input.items) {
+      if (MILK_STARTER_IDS.has(it.id) && it.defaultTarget === 2 && it.defaultLowAt === 1) {
+        it.defaultTarget = 1;
+        it.defaultLowAt = 0.5;
+      }
+    }
+  }
+  if (Array.isArray(input.locations)) {
+    for (const loc of input.locations) {
+      if (!loc.inventory || typeof loc.inventory !== 'object') continue;
+      for (const milkId of MILK_STARTER_IDS) {
+        const slot = loc.inventory[milkId];
+        if (slot && slot.activeCount === null && slot.activeTarget === 2 && slot.activeLowAt === 1) {
+          slot.activeTarget = 1;
+          slot.activeLowAt = 0.5;
+        }
+      }
+    }
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v3.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -288,6 +325,9 @@ export function migrateData(raw) {
 
   if (version < 2) {
     input = upgradeFromV1ToV2(input);
+  }
+  if (version < 3) {
+    input = upgradeFromV2ToV3(input);
   }
 
   const base = createInitialData();

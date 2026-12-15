@@ -303,38 +303,41 @@ async function runTests() {
     await cdp.eval(`document.querySelector('[data-item-id="item-nespresso-pods"][data-active-level="0.25"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-status-pill="item-nespresso-pods"]')?.textContent?.includes('LOW')`));
 
-    // Add expiration date with fullness 1/2
+    // Add expiration date directly inside Whole milk card with fullness 1/2
+    await cdp.eval(`document.querySelector('[data-add-exp="item-whole-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
     await cdp.eval(`(() => {
       const d = new Date();
       d.setDate(d.getDate() + 2); // 2 days from now -> Expiring soon under 3-day default!
       const y = d.getFullYear();
       const m = String(d.getMonth() + 1).padStart(2, '0');
       const day = String(d.getDate()).padStart(2, '0');
-      document.querySelector('#exp-date-input').value = y + '-' + m + '-' + day;
-      document.querySelector('#exp-qty-input').value = '1';
-      document.querySelector('#exp-fullness-select').value = '1/2';
-      document.querySelector('#add-exp-form button[type="submit"]').click();
+      document.querySelector('#md-date-input').value = y + '-' + m + '-' + day;
+      document.querySelector('#md-qty-input').value = '1';
+      document.querySelector('[data-full-pick="1/2"]').click();
+      document.querySelector('#milk-date-form button[type="submit"]').click();
     })()`);
-    await waitFor(() => cdp.eval(`document.querySelector('.exp-row.is-soon')?.textContent?.includes('1/2')`));
+    await waitFor(() => cdp.eval(`document.querySelector('.milk-date-row.is-soon')?.textContent?.includes('1/2')`));
 
     await checkLayoutNoClipping(cdp, 'Floor 27 375x667 Light');
+    await cdp.eval(`document.querySelector('[data-item-card="item-whole-milk"]')?.scrollIntoView({ block: 'center' })`);
+    await new Promise((r) => setTimeout(r, 150));
     await saveScreenshot(cdp, '03-floor27-375-light.png');
 
-    // Check Bring List & Cleaning & More -> Settings (Version 2.0.0)
+    // Check Bring List & Cleaning & More -> Settings (Version 2.0.1)
     await cdp.eval(`document.querySelector('[data-tab="bring"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Bring List'`));
     await saveScreenshot(cdp, '04-bring-375-light.png');
 
     await cdp.eval(`document.querySelector('[data-tab="cleaning"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Cleaning'`));
-    // Verify Floor 27 Nespresso 30-min task and Floor 19 De Jong Duke tasks appear
     const has30Min = await cdp.eval(`document.body.innerText.includes('30 min')`);
     assert.equal(has30Min, true, 'Expected 30 min cleaning task on Cleaning screen');
 
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.0.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.0.1'`));
 
     // Backup -> Mutate -> Restore test
     await cdp.eval(`document.querySelector('#btn-backup-now').click()`);
@@ -387,13 +390,13 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
     await saveScreenshot(cdp, '05-floor27-430-dark.png');
 
-    // Update test (2.0.0 -> 2.0.1) preserves saved data
+    // Update test (2.0.1 -> 2.0.2) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.0.0';", "const APP_VERSION = '2.0.1';");
+    swText = swText.replace("const APP_VERSION = '2.0.1';", "const APP_VERSION = '2.0.2';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.0.0';", "export const APP_VERSION = '2.0.1';");
+    verText = verText.replace("export const APP_VERSION = '2.0.1';", "export const APP_VERSION = '2.0.2';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -401,14 +404,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.0.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.0.2'`),
       12000,
-      'App did not update to Version 2.0.1'
+      'App did not update to Version 2.0.2'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]')?.value === '0.5'`));
-    console.log('All v2 E2E checks passed (375px Light, 430px Dark, Backup/Restore, Close/Reopen, Update 2.0.0 -> 2.0.1)!');
+    console.log('All v2.0.1 E2E checks passed (375px Light, 430px Dark, inline milk dates, Backup/Restore, Close/Reopen, Update 2.0.1 -> 2.0.2)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

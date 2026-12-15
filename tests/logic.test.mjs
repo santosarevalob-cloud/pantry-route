@@ -28,11 +28,11 @@ function localTime(year, month, day, hour = 10, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-test('v2 initial seed data sets route order, default 3-day window, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
+test('v2/v3 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 2);
+  assert.equal(data.dataVersion, 3);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -128,17 +128,22 @@ test('Level tracking logic: Empty = OUT, 1/4 = LOW, 1/2 and Full = OK, null = un
   assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'ok');
 });
 
-test('Milk half steps step by 0.5 cleanly', () => {
+test('Milk half steps step by 0.5 with target 1 and low <= 0.5', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
   const f27 = data.locations.find((l) => l.name === '27');
   const whole = data.items.find((i) => i.name === 'Whole');
 
+  assert.equal(getLocationItemEntry(f27, whole).activeTarget, 1);
+  assert.equal(getLocationItemEntry(f27, whole).activeLowAt, 0.5);
+
   stepLocationItemCount(data, f27.id, whole.id, 1, now);
   assert.equal(getLocationItemEntry(f27, whole).activeCount, 0.5);
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, whole), whole), 'low');
 
   stepLocationItemCount(data, f27.id, whole.id, 1, now);
   assert.equal(getLocationItemEntry(f27, whole).activeCount, 1);
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, whole), whole), 'ok');
 
   stepLocationItemCount(data, f27.id, whole.id, 1, now);
   assert.equal(getLocationItemEntry(f27, whole).activeCount, 1.5);
@@ -317,7 +322,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 2);
+  assert.equal(upgraded.dataVersion, 3);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
 
@@ -339,4 +344,24 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   // Preloaded 2140 note filled in because old note was blank
   const f2140 = upgraded.locations.find((l) => l.id === 'loc-21-2140');
   assert.ok(f2140.notes.includes('Check only. Fill if needed.'));
+});
+
+test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 without touching customized Milk targets', () => {
+  const v2Data = createInitialData(localTime(2026, 12, 15));
+  v2Data.dataVersion = 2;
+  // Simulate v2 default on Whole and custom target 3 on Silk Oat
+  const wholeDef = v2Data.items.find((i) => i.id === 'item-whole-milk');
+  wholeDef.defaultTarget = 2;
+  wholeDef.defaultLowAt = 1;
+  const f27 = v2Data.locations.find((l) => l.id === 'loc-27');
+  f27.inventory['item-whole-milk'] = { activeCount: null, activeTarget: 2, activeLowAt: 1 };
+  f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
+
+  const upgraded = migrateData(v2Data);
+  assert.equal(upgraded.dataVersion, 3);
+  const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
+  assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
+  assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
+  assert.equal(upF27.inventory['item-oat-milk'].activeTarget, 3);
+  assert.equal(upF27.inventory['item-oat-milk'].activeCount, 1);
 });
