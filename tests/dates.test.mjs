@@ -6,8 +6,10 @@ import {
   daysBetweenLocalDates,
   daysUntilDate,
   getBackupReminderStatus,
+  getDefaultRunId,
   getLocalDateString,
   getLocalWeekKey,
+  getMachineTaskTimerStatus,
   isDailyCleanDone,
   isFriday,
   isMachineTaskDone,
@@ -143,4 +145,60 @@ test('backup reminder triggers only when more than 7 days have elapsed', () => {
 
   assert.equal(getBackupReminderStatus(null, created, sixDaysLater, 7).overdue, false);
   assert.equal(getBackupReminderStatus(null, created, eightDaysLater, 7).overdue, true);
+});
+
+test('getDefaultRunId picks Morning before 11:30 AM and Finishing from 11:30 AM onward', () => {
+  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 6, 30, 0)), 'morning');
+  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 11, 29, 0)), 'morning');
+  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 11, 30, 0)), 'finishing');
+  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 12, 0, 0)), 'finishing');
+});
+
+test('twice-daily machine rinse tracks Morning (6:30 AM) and Finishing (12:00 PM) runs separately', () => {
+  const morning630 = localTime(2026, 12, 15, 6, 30, 0);
+  const finishing1200 = localTime(2026, 12, 15, 12, 0, 0);
+  const nextMorning = localTime(2026, 12, 16, 6, 30, 0);
+
+  const task = {
+    schedule: 'twice_daily',
+    lastDoneAt: morning630.toISOString(),
+    lastDoneDate: getLocalDateString(morning630),
+    lastDoneMorningDate: getLocalDateString(morning630),
+    lastDoneFinishingDate: null,
+  };
+
+  assert.equal(isMachineTaskDone(task, finishing1200, 'morning'), true);
+  assert.equal(isMachineTaskDone(task, finishing1200, 'finishing'), false);
+
+  task.lastDoneFinishingDate = getLocalDateString(finishing1200);
+  assert.equal(isMachineTaskDone(task, finishing1200, 'finishing'), true);
+  assert.equal(isMachineTaskDone(task, nextMorning, 'morning'), false);
+  assert.equal(isMachineTaskDone(task, nextMorning, 'finishing'), false);
+});
+
+test('getMachineTaskTimerStatus tracks 30-minute cleaning countdown and clears when finished', () => {
+  const start = localTime(2026, 12, 15, 6, 30, 0);
+  const tenMinLater = localTime(2026, 12, 15, 6, 40, 0);
+  const thirtyMinLater = localTime(2026, 12, 15, 7, 0, 0);
+
+  const task = {
+    schedule: 'daily',
+    minutes: 30,
+    startedAt: start.toISOString(),
+    lastDoneAt: null,
+    lastDoneDate: null,
+  };
+
+  const statusRunning = getMachineTaskTimerStatus(task, tenMinLater);
+  assert.equal(statusRunning.isReady, false);
+  assert.equal(statusRunning.remainingMinutes, 20);
+
+  const statusReady = getMachineTaskTimerStatus(task, thirtyMinLater);
+  assert.equal(statusReady.isReady, true);
+  assert.equal(statusReady.remainingMinutes, 0);
+
+  // Clear timer status once marked done today
+  task.lastDoneAt = thirtyMinLater.toISOString();
+  task.lastDoneDate = getLocalDateString(thirtyMinLater);
+  assert.equal(getMachineTaskTimerStatus(task, thirtyMinLater), null);
 });

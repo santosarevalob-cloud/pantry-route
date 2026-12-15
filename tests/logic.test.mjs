@@ -7,15 +7,24 @@ import {
   buildCategoryMap,
   computeAlerts,
   computeBringList,
+  fillAllLocationItemsToTarget,
+  getFloorFinishCheck,
+  getFloorRunningTimers,
+  getFloorRunStatus,
   getItemStockStatus,
   getLocationItemEntry,
+  getRecommendedResumeFloor,
   getReserveStockStatus,
   isItemEnabledOnLocation,
+  markBringLineDelivered,
+  setFloorRunStatus,
   setLocationItemConfig,
   setLocationItemCount,
   setLocationReserveCount,
+  startMachineTaskTimer,
   stepLocationItemCount,
   toggleMachineTask,
+  undoBringLineDelivered,
 } from '../js/logic.js';
 import {
   buildBackupPayload,
@@ -28,11 +37,11 @@ function localTime(year, month, day, hour = 10, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-test('v2/v3 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
+test('v4 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 3);
+  assert.equal(data.dataVersion, 4);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -197,15 +206,15 @@ test('Active/Reserve bring math pulls from floor Reserve first, then Cart, and s
   assert.equal(f27ResLine.fromCart, 2);
 });
 
-test('Always Bring items appear on Bring List every day even without counts', () => {
+test('Always Bring items appear under Finishing (12:00 PM) on Bring List every day even without counts', () => {
   const tue = localTime(2026, 12, 15);
   const data = createInitialData(tue);
   const bring = computeBringList(data, tue);
 
-  const midday = bring.groups.find((g) => g.id === 'midday');
-  const f13 = midday.floors.find((fl) => fl.location.id === 'loc-13');
-  const f14 = midday.floors.find((fl) => fl.location.id === 'loc-14');
-  const f2140 = midday.floors.find((fl) => fl.location.id === 'loc-21-2140');
+  const finishing = bring.groups.find((g) => g.id === 'finishing');
+  const f13 = finishing.floors.find((fl) => fl.location.id === 'loc-13');
+  const f14 = finishing.floors.find((fl) => fl.location.id === 'loc-14');
+  const f2140 = finishing.floors.find((fl) => fl.location.id === 'loc-21-2140');
 
   assert.ok(f13 && f13.items.length > 0);
   assert.ok(f14 && f14.items.length > 0);
@@ -322,9 +331,11 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 3);
+  assert.equal(upgraded.dataVersion, 4);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
+  const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
+  assert.equal(teaItem.bringTiming, 'finishing');
 
   // Preserved user's custom tea item and upgraded old example Whole Milk -> Whole
   assert.ok(upgraded.items.some((i) => i.name === 'Earl Grey'));
@@ -358,10 +369,108 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 3);
+  assert.equal(upgraded.dataVersion, 4);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
   assert.equal(upF27.inventory['item-oat-milk'].activeTarget, 3);
   assert.equal(upF27.inventory['item-oat-milk'].activeCount, 1);
+});
+
+test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twice-daily rinse times', () => {
+  const v3 = createInitialData(localTime(2026, 12, 15, 6, 30));
+  v3.dataVersion = 3;
+  delete v3.floorRuns;
+  v3.items.find((i) => i.id === 'item-white-sugar').bringTiming = 'last_run';
+  v3.items.find((i) => i.id === 'item-illy-regular').bringTiming = 'midday';
+  const f19 = v3.locations.find((l) => l.id === 'loc-19');
+  f19.machines[0].tasks[0].lastDoneAt = localTime(2026, 12, 15, 6, 30).toISOString();
+  f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
+
+  const upgraded = migrateData(v3);
+  assert.equal(upgraded.dataVersion, 4);
+  assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
+  assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
+
+  const upF19Task = upgraded.locations.find((l) => l.id === 'loc-19').machines[0].tasks[0];
+  assert.equal(upF19Task.lastDoneMorningDate, '2026-12-15');
+  assert.equal(upF19Task.lastDoneFinishingDate, null);
+});
+
+test('floor walk tracks Morning/Finishing runs separately and supports pausing Floor 27 while 30m timer runs', () => {
+  const t630 = localTime(2026, 12, 15, 6, 30);
+  const t645 = localTime(2026, 12, 15, 6, 45);
+  const t700 = localTime(2026, 12, 15, 7, 0);
+  const data = createInitialData(t630);
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+  const f28 = data.locations.find((l) => l.id === 'loc-28');
+  const nespresso27 = f27.machines[0];
+  const task30 = nespresso27.tasks[0];
+
+  // Start 30-min timer on Floor 27 and pause Floor 27
+  const timer = startMachineTaskTimer(data, f27.id, nespresso27.id, task30.id, 'morning', t630);
+  assert.ok(timer);
+  assert.equal(getFloorRunStatus(data, f27.id, 'morning', t645), 'in_progress');
+  assert.equal(getFloorRunStatus(data, f27.id, 'finishing', t645), 'not_started');
+
+  // Recommended resume floor skips waiting timer if needed or finds next un-started floor (28) while timer is not ready
+  assert.equal(getRecommendedResumeFloor(data, 'morning', t645).id, f28.id);
+
+  // At 7:00 AM timer is ready, so Floor 27 bubbles back to top!
+  assert.equal(getFloorRunningTimers(f27, t700)[0].isReady, true);
+  assert.equal(getRecommendedResumeFloor(data, 'morning', t700).id, f27.id);
+
+  // Next day resets walk status automatically
+  const tomorrow = localTime(2026, 12, 16, 6, 30);
+  setFloorRunStatus(data, f27.id, 'morning', 'done', t700);
+  assert.equal(getFloorRunStatus(data, f27.id, 'morning', t700), 'done');
+  assert.equal(getFloorRunStatus(data, f27.id, 'morning', tomorrow), 'not_started');
+});
+
+test('getFloorFinishCheck warns when milks or items are uncounted, and clears warning when targets are hit', () => {
+  const now = localTime(2026, 12, 15, 6, 30);
+  const data = createInitialData(now);
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+
+  // Fresh floor with 0 milks counted warns clearly without auto-marking as full
+  const checkEmpty = getFloorFinishCheck(data, f27.id, now);
+  assert.equal(checkEmpty.needsWarning, true);
+  assert.equal(checkEmpty.countedMilks, 0);
+  assert.ok(checkEmpty.reasons.some((r) => r.includes('not counted any milk')));
+
+  // Filling everything to target makes items fine and clears uncounted warnings
+  fillAllLocationItemsToTarget(data, f27.id, now);
+  const checkFull = getFloorFinishCheck(data, f27.id, now);
+  assert.equal(checkFull.uncountedCount, 0);
+  assert.equal(checkFull.needsWarning, false);
+});
+
+test('one-tap Bring List Delivered updates stock to target and Undo restores exact prior values', () => {
+  const now = localTime(2026, 12, 15, 7, 0);
+  const data = createInitialData(now);
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+  const whole = data.items.find((i) => i.id === 'item-whole-milk');
+
+  setLocationItemConfig(data, f27.id, whole.id, {
+    activeTarget: 2,
+    activeLowAt: 0.5,
+    reserveEnabled: true,
+    reserveTarget: 2,
+    reserveLowAt: 1,
+  });
+  setLocationItemCount(data, f27.id, whole.id, 0, now); // Out -> needs 2
+  setLocationReserveCount(data, f27.id, whole.id, 1, now); // Reserve contributes 1, cart contributes 1
+
+  data.bringPickedUp[`${f27.id}::${whole.id}`] = true;
+
+  const snap = markBringLineDelivered(data, f27.id, whole.id, { isReserveRefill: false, fromReserve: 1 }, now);
+  assert.ok(snap);
+  assert.equal(getLocationItemEntry(f27, whole).activeCount, 2);
+  assert.equal(getLocationItemEntry(f27, whole).reserveCount, 0);
+  assert.equal(data.bringPickedUp[`${f27.id}::${whole.id}`], undefined);
+
+  assert.equal(undoBringLineDelivered(data, snap), true);
+  assert.equal(getLocationItemEntry(f27, whole).activeCount, 0);
+  assert.equal(getLocationItemEntry(f27, whole).reserveCount, 1);
+  assert.equal(data.bringPickedUp[`${f27.id}::${whole.id}`], true);
 });

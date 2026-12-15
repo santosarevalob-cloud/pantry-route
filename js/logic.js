@@ -2,6 +2,7 @@ import {
   classifyExpiration,
   getLocalDateString,
   getLocalWeekKey,
+  getMachineTaskTimerStatus,
   isDailyCleanDone,
   isMachineTaskDone,
   isWeeklyCleanDone,
@@ -500,7 +501,9 @@ export function computeBringList(data, now = new Date()) {
       if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
 
       const entry = getLocationItemEntry(location, item);
-      const timingId = item.bringTiming || 'midday';
+      const rawTiming = item.bringTiming || 'finishing';
+      const timingId =
+        rawTiming === 'midday' || rawTiming === 'last_run' ? 'finishing' : rawTiming;
       let reserveConsumed = 0;
 
       // 1. Always Bring items (appear every day, no counting needed)
@@ -873,30 +876,309 @@ export function toggleWeeklyClean(data, locationId, now = new Date()) {
 }
 
 /**
- * Toggles a machine's repeating task (daily, twice_daily, or weekly).
- * Restores the previous completion timestamps if unchecked before the cycle resets.
+ * Returns today's status ('not_started' | 'in_progress' | 'done') for a floor in a given run.
+ * Resets automatically at local midnight when the date string rolls over.
  */
-export function toggleMachineTask(data, locationId, machineId, taskId, now = new Date()) {
+export function getFloorRunStatus(data, locationId, runId = 'morning', now = new Date()) {
+  const entry = data.floorRuns?.[locationId]?.[runId];
+  if (!entry || entry.date !== getLocalDateString(now)) {
+    return 'not_started';
+  }
+  return entry.status || 'not_started';
+}
+
+export function setFloorRunStatus(data, locationId, runId = 'morning', status = 'done', now = new Date()) {
+  if (!data.floorRuns || typeof data.floorRuns !== 'object') data.floorRuns = {};
+  if (!data.floorRuns[locationId]) data.floorRuns[locationId] = {};
+  data.floorRuns[locationId][runId] = {
+    date: getLocalDateString(now),
+    status,
+    updatedAt: now.toISOString(),
+  };
+  if (status === 'done') {
+    const loc = data.locations.find((l) => l.id === locationId);
+    if (loc) loc.lastCheckedAt = now.toISOString();
+  }
+}
+
+export function touchFloorInProgress(data, locationId, runId = 'morning', now = new Date()) {
+  const cur = getFloorRunStatus(data, locationId, runId, now);
+  if (cur === 'not_started') {
+    setFloorRunStatus(data, locationId, runId, 'in_progress', now);
+  }
+}
+
+/**
+ * Returns any active machine timers (like 30-min cleaning) on a floor.
+ */
+export function getFloorRunningTimers(location, now = new Date()) {
+  const timers = [];
+  for (const machine of location?.machines || []) {
+    for (const task of machine.tasks || []) {
+      const timer = getMachineTaskTimerStatus(task, now);
+      if (timer) {
+        timers.push({ machine, task, ...timer });
+      }
+    }
+  }
+  return timers;
+}
+
+/**
+ * Finds the next floor in route order after `currentLocationId`.
+ * If at the end of the route, checks earlier floors still 'in_progress' or 'not_started'.
+ */
+export function getNextActiveFloor(data, currentLocationId, runId = 'morning', now = new Date()) {
+  const active = (data.locations || []).filter((l) => l.active);
+  const idx = active.findIndex((l) => l.id === currentLocationId);
+  if (idx < 0 || active.length <= 1) return null;
+
+  // First look forward in route order for the next floor not yet done
+  for (let i = idx + 1; i < active.length; i++) {
+    if (getFloorRunStatus(data, active[i].id, runId, now) !== 'done') {
+      return active[i];
+    }
+  }
+  // Then look back from the start of the route for any paused/unfinished floor (e.g. Floor 27 after 30m clean)
+  for (let i = 0; i < idx; i++) {
+    if (getFloorRunStatus(data, active[i].id, runId, now) !== 'done') {
+      return active[i];
+    }
+  }
+  // If everything is done, still offer the immediate next floor in route order
+  return active[(idx + 1) % active.length];
+}
+
+/**
+ * Picks the smartest floor to open when tapping "Start / Continue Route".
+ * Prioritizes:
+ * 1) Any 'in_progress' floor whose machine timer is ready
+ * 2) First 'not_started' floor in route order
+ * 3) First 'in_progress' floor in route order
+ * 4) First active floor
+ */
+export function getRecommendedResumeFloor(data, runId = 'morning', now = new Date()) {
+  const active = (data.locations || []).filter((l) => l.active);
+  if (!active.length) return null;
+
+  for (const loc of active) {
+    if (getFloorRunStatus(data, loc.id, runId, now) === 'in_progress') {
+      const timers = getFloorRunningTimers(loc, now);
+      if (timers.some((t) => t.isReady)) return loc;
+    }
+  }
+  const firstNotStarted = active.find((l) => getFloorRunStatus(data, l.id, runId, now) === 'not_started');
+  if (firstNotStarted) return firstNotStarted;
+
+  const firstInProgress = active.find((l) => getFloorRunStatus(data, l.id, runId, now) === 'in_progress');
+  if (firstInProgress) return firstInProgress;
+
+  return active[0];
+}
+
+export function getRouteProgressSummary(data, runId = 'morning', now = new Date()) {
+  const active = (data.locations || []).filter((l) => l.active);
+  let doneCount = 0;
+  let inProgressCount = 0;
+  let notStartedCount = 0;
+
+  for (const loc of active) {
+    const s = getFloorRunStatus(data, loc.id, runId, now);
+    if (s === 'done') doneCount += 1;
+    else if (s === 'in_progress') inProgressCount += 1;
+    else notStartedCount += 1;
+  }
+
+  return {
+    totalActive: active.length,
+    doneCount,
+    inProgressCount,
+    notStartedCount,
+  };
+}
+
+/**
+ * Checks whether a floor has uncounted items (especially 0 milks counted) or running timers
+ * so Finish Floor can warn the user calmly instead of faking counts as Full.
+ */
+export function getFloorFinishCheck(data, locationId, now = new Date()) {
+  const location = data.locations.find((l) => l.id === locationId);
+  if (!location) return { needsWarning: false, reasons: [] };
+
+  const categoryMap = buildCategoryMap(data.categories);
+  let totalCountable = 0;
+  let uncountedCount = 0;
+  let totalMilks = 0;
+  let countedMilks = 0;
+
+  for (const item of data.items || []) {
+    if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
+    const entry = getLocationItemEntry(location, item);
+    if (entry.alwaysBring) continue;
+
+    totalCountable += 1;
+    if (entry.activeCount === null) uncountedCount += 1;
+
+    if (item.tracksExpiration) {
+      totalMilks += 1;
+      if (entry.activeCount !== null) countedMilks += 1;
+    }
+  }
+
+  const runningTimers = getFloorRunningTimers(location, now);
+  const reasons = [];
+
+  if (totalMilks > 0 && countedMilks === 0) {
+    reasons.push('You have not counted any milk on this floor yet.');
+  } else if (uncountedCount > 0) {
+    reasons.push(
+      `${uncountedCount} of ${totalCountable} items are still "Not counted yet".`
+    );
+  }
+
+  for (const t of runningTimers) {
+    reasons.push(
+      t.isReady
+        ? `${t.machine.name} "${t.task.name}" timer finished — tap Done in Cleaning when ready.`
+        : `${t.machine.name} "${t.task.name}" is still running (${t.remainingMinutes} min left).`
+    );
+  }
+
+  return {
+    needsWarning: reasons.length > 0,
+    uncountedCount,
+    totalCountable,
+    countedMilks,
+    totalMilks,
+    runningTimers,
+    reasons,
+  };
+}
+
+/**
+ * Starts the countdown timer (e.g. 30 minutes) on a machine task without marking it done yet.
+ */
+export function startMachineTaskTimer(data, locationId, machineId, taskId, runId = 'morning', now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const machine = location?.machines?.find((m) => m.id === machineId);
+  const task = machine?.tasks?.find((t) => t.id === taskId);
+  if (!task) return null;
+
+  task.startedAt = now.toISOString();
+  touchFloorInProgress(data, locationId, runId, now);
+  return getMachineTaskTimerStatus(task, now);
+}
+
+/**
+ * Toggles a machine's repeating task (daily, twice_daily, or weekly).
+ * Clears any running timer and supports separate Morning vs Finishing completion on twice-daily tasks.
+ */
+export function toggleMachineTask(data, locationId, machineId, taskId, now = new Date(), runId = null) {
   const location = data.locations.find((loc) => loc.id === locationId);
   const machine = location?.machines?.find((m) => m.id === machineId);
   const task = machine?.tasks?.find((t) => t.id === taskId);
   if (!task) return false;
 
-  if (isMachineTaskDone(task, now)) {
+  const todayStr = getLocalDateString(now);
+
+  if (isMachineTaskDone(task, now, runId)) {
     task.lastDoneAt = task.prevDoneAt || null;
     task.lastDoneDate = task.prevDoneDate || null;
     task.lastDoneWeekKey = task.prevDoneWeekKey || null;
+    if (task.schedule === 'twice_daily') {
+      if (runId === 'morning') task.lastDoneMorningDate = task.prevDoneMorningDate || null;
+      else if (runId === 'finishing') task.lastDoneFinishingDate = task.prevDoneFinishingDate || null;
+    }
     delete task.prevDoneAt;
     delete task.prevDoneDate;
     delete task.prevDoneWeekKey;
+    delete task.prevDoneMorningDate;
+    delete task.prevDoneFinishingDate;
     return false;
   }
 
+  task.startedAt = null;
   task.prevDoneAt = task.lastDoneAt || null;
   task.prevDoneDate = task.lastDoneDate || null;
   task.prevDoneWeekKey = task.lastDoneWeekKey || null;
   task.lastDoneAt = now.toISOString();
-  task.lastDoneDate = getLocalDateString(now);
+  task.lastDoneDate = todayStr;
   task.lastDoneWeekKey = getLocalWeekKey(now);
+
+  if (task.schedule === 'twice_daily') {
+    if (runId === 'morning') {
+      task.prevDoneMorningDate = task.lastDoneMorningDate || null;
+      task.lastDoneMorningDate = todayStr;
+    } else if (runId === 'finishing') {
+      task.prevDoneFinishingDate = task.lastDoneFinishingDate || null;
+      task.lastDoneFinishingDate = todayStr;
+    } else {
+      // Fallback if toggled without explicit runId
+      const mins = now.getHours() * 60 + now.getMinutes();
+      if (mins < 11 * 60 + 30) {
+        task.prevDoneMorningDate = task.lastDoneMorningDate || null;
+        task.lastDoneMorningDate = todayStr;
+      } else {
+        task.prevDoneFinishingDate = task.lastDoneFinishingDate || null;
+        task.lastDoneFinishingDate = todayStr;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * One-tap "Delivered" on Bring List:
+ * Updates that floor item's Active (or Reserve) count straight to its Target and returns
+ * a restore snapshot for immediate Undo.
+ */
+export function markBringLineDelivered(
+  data,
+  locationId,
+  itemId,
+  { isReserveRefill = false, fromReserve = 0 } = {},
+  now = new Date()
+) {
+  const location = data.locations.find((l) => l.id === locationId);
+  const item = data.items.find((i) => i.id === itemId);
+  if (!location || !item) return null;
+
+  const slot = ensureInventorySlot(location, item);
+  const snapshot = {
+    locationId,
+    itemId,
+    prevSlot: { ...slot },
+    prevLastCheckedAt: location.lastCheckedAt,
+    key: makeBringKey(locationId, itemId, isReserveRefill ? 'reserve' : 'active'),
+    wasPickedUp: Boolean(data.bringPickedUp?.[makeBringKey(locationId, itemId, isReserveRefill ? 'reserve' : 'active')]),
+  };
+
+  if (isReserveRefill) {
+    slot.reserveEnabled = true;
+    slot.reserveCount = slot.reserveTarget;
+  } else {
+    slot.activeCount = slot.activeTarget;
+    if (fromReserve > 0 && slot.reserveCount !== null) {
+      slot.reserveCount = Math.max(0, Math.round((slot.reserveCount - fromReserve) * 100) / 100);
+    }
+  }
+
+  location.lastCheckedAt = now.toISOString();
+  if (data.bringPickedUp) {
+    delete data.bringPickedUp[snapshot.key];
+  }
+  return snapshot;
+}
+
+export function undoBringLineDelivered(data, snapshot) {
+  if (!snapshot) return false;
+  const location = data.locations.find((l) => l.id === snapshot.locationId);
+  if (!location) return false;
+  location.inventory[snapshot.itemId] = { ...snapshot.prevSlot };
+  location.lastCheckedAt = snapshot.prevLastCheckedAt;
+  if (snapshot.wasPickedUp) {
+    if (!data.bringPickedUp) data.bringPickedUp = {};
+    data.bringPickedUp[snapshot.key] = true;
+  }
   return true;
 }

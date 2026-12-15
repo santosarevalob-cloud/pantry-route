@@ -4,7 +4,9 @@ import {
   formatLocalDateTime,
   formatTodayHeading,
   getBackupReminderStatus,
+  getDefaultRunId,
   getLocalDateString,
+  getMachineTaskTimerStatus,
   getWeekdayName,
   isDailyCleanDone,
   isMachineTaskDone,
@@ -26,23 +28,41 @@ import {
   formatAmount,
   formatLocationTitle,
   generateId,
+  getFloorFinishCheck,
+  getFloorRunningTimers,
+  getFloorRunStatus,
   getItemStockStatus,
   getLocationItemEntry,
   getLocationStatusSummary,
+  getNextActiveFloor,
+  getRecommendedResumeFloor,
   getReserveStockStatus,
+  getRouteProgressSummary,
   isItemEnabledOnLocation,
+  markBringLineDelivered,
   markLocationChecked,
+  setFloorRunStatus,
   setLocationItemConfig,
   setLocationItemCount,
   setLocationReserveCount,
+  startMachineTaskTimer,
   stepLocationItemCount,
   stepLocationReserveCount,
   toggleDailyClean,
   toggleMachineTask,
   toggleWeeklyClean,
+  touchFloorInProgress,
+  undoBringLineDelivered,
 } from './logic.js';
-import { createMachine, FULLNESS_OPTIONS, LEVEL_STEPS } from './seed-data.js';
-import { confirmAction, escapeHtml, ICONS, openModal, showToast } from './ui-helpers.js';
+import { createMachine, FULLNESS_OPTIONS, LEVEL_STEPS, RUN_TYPES } from './seed-data.js';
+import {
+  confirmAction,
+  escapeHtml,
+  ICONS,
+  openModal,
+  showToast,
+  showToastWithAction,
+} from './ui-helpers.js';
 
 function statusBadgeHtml(status, entry, item) {
   if (status === 'always_bring') {
@@ -103,6 +123,37 @@ function renderLevelGridHtml({ item, currentVal, isReserve = false }) {
 }
 
 const expandedMachinesByFloor = new Set();
+const floorFilterById = new Map();
+
+function getRunMeta(runId) {
+  return RUN_TYPES.find((r) => r.id === runId) || RUN_TYPES[0];
+}
+
+function renderRunSwitcherHtml(activeRun = 'morning') {
+  return `
+    <div class="run-switcher" role="tablist" aria-label="Daily run">
+      ${RUN_TYPES.map(
+        (run) => `
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${activeRun === run.id ? 'true' : 'false'}"
+            class="run-pill${activeRun === run.id ? ' is-active' : ''}"
+            data-select-run="${escapeHtml(run.id)}"
+          >${escapeHtml(run.label)}</button>
+        `
+      ).join('')}
+    </div>
+  `;
+}
+
+function renderTimerBadgeHtml(timer, includeFloorName = '') {
+  const prefix = includeFloorName ? `${includeFloorName}: ` : '';
+  if (timer.isReady) {
+    return `<span class="timer-pill is-ready">${escapeHtml(prefix)}Timer ready — tap Done</span>`;
+  }
+  return `<span class="timer-pill">${escapeHtml(prefix)}${timer.remainingMinutes}m left (ready ${escapeHtml(timer.readyTimeLabel)})</span>`;
+}
 
 function renderCountControlsHtml({ item, currentVal, targetVal, isReserve = false }) {
   const inputMode = item.allowHalfSteps ? 'decimal' : 'numeric';
@@ -136,7 +187,15 @@ function renderCountControlsHtml({ item, currentVal, targetVal, isReserve = fals
   `;
 }
 
-function openAddMilkDateModal({ state, floor, item, now, commit, rerender }) {
+function openAddMilkDateModal({
+  state,
+  floor,
+  item,
+  now,
+  activeRun = getDefaultRunId(now),
+  commit,
+  rerender,
+}) {
   const addDaysStr = (days) => {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 12, 0, 0, 0);
     return getLocalDateString(d);
@@ -243,6 +302,7 @@ function openAddMilkDateModal({ state, floor, item, now, commit, rerender }) {
           showToast('Please enter a valid expiration date');
           return;
         }
+        touchFloorInProgress(state, floor.id, activeRun, new Date());
         await commit();
         close();
         showToast('Expiration date saved');
@@ -255,14 +315,56 @@ function openAddMilkDateModal({ state, floor, item, now, commit, rerender }) {
 /**
  * Screen 1: Home
  */
-export function renderHomeScreen({ state, now, navigate }) {
+export function renderHomeScreen({
+  state,
+  now,
+  activeRun = getDefaultRunId(now),
+  setActiveRun = () => {},
+  navigate,
+}) {
   const alerts = computeAlerts(state, now);
   const bring = computeBringList(state, now);
   const activeFloors = state.locations.filter((loc) => loc.active);
+  const progress = getRouteProgressSummary(state, activeRun, now);
+  const resumeFloor = getRecommendedResumeFloor(state, activeRun, now);
+  const runMeta = getRunMeta(activeRun);
+
   const dailyDoneCount = activeFloors.filter((loc) =>
     isDailyCleanDone(state.cleaning[loc.id], now)
   ).length;
   const backupReminder = getBackupReminderStatus(state.lastBackupAt, state.createdAt, now, 7);
+
+  // Check active/ready machine timers across all active floors
+  const activeTimerBadges = [];
+  for (const loc of activeFloors) {
+    for (const timer of getFloorRunningTimers(loc, now)) {
+      activeTimerBadges.push({ loc, timer });
+    }
+  }
+  const readyTimer = activeTimerBadges.find((x) => x.timer.isReady) || null;
+  const runningTimer = activeTimerBadges[0] || null;
+
+  const progressPct =
+    progress.totalActive > 0
+      ? Math.round((progress.doneCount / progress.totalActive) * 100)
+      : 0;
+
+  let walkCtaLabel = 'Open Floors';
+  if (resumeFloor) {
+    const resumeStatus = getFloorRunStatus(state, resumeFloor.id, activeRun, now);
+    const hasReadyOnResume = getFloorRunningTimers(resumeFloor, now).some((t) => t.isReady);
+    if (progress.totalActive > 0 && progress.doneCount >= progress.totalActive) {
+      walkCtaLabel = `All Done — Review ${formatLocationTitle(resumeFloor)}`;
+    } else if (hasReadyOnResume) {
+      walkCtaLabel = `Finish Timer: ${formatLocationTitle(resumeFloor)} →`;
+    } else if (resumeStatus === 'in_progress') {
+      walkCtaLabel = `Resume ${formatLocationTitle(resumeFloor)} →`;
+    } else if (progress.doneCount === 0 && progress.inProgressCount === 0) {
+      walkCtaLabel = `Start Walk: ${formatLocationTitle(resumeFloor)} →`;
+    } else {
+      walkCtaLabel = `Next Floor: ${formatLocationTitle(resumeFloor)} →`;
+    }
+  }
 
   let alertHeadline = 'All clear';
   let alertCardClass = 'banner banner-green';
@@ -273,6 +375,22 @@ export function renderHomeScreen({ state, now, navigate }) {
         ? 'banner banner-red'
         : 'banner banner-orange';
   }
+
+  const timerAlertHtml = readyTimer
+    ? `
+      <button type="button" class="banner banner-green" style="text-align:left" data-open-floor="${escapeHtml(readyTimer.loc.id)}">
+        <div class="banner-title">${escapeHtml(formatLocationTitle(readyTimer.loc))}: ${escapeHtml(readyTimer.timer.task.name)} timer is ready!</div>
+        <div class="small">Tap to go back and mark it finished.</div>
+      </button>
+    `
+    : runningTimer
+    ? `
+      <button type="button" class="banner banner-info" style="text-align:left" data-open-floor="${escapeHtml(runningTimer.loc.id)}">
+        <div class="banner-title">${escapeHtml(formatLocationTitle(runningTimer.loc))} cleaning in progress</div>
+        <div class="small">${runningTimer.timer.remainingMinutes} min left • Ready at ${escapeHtml(runningTimer.timer.readyTimeLabel)}. You can check other floors meanwhile.</div>
+      </button>
+    `
+    : '';
 
   const reserveNoticeHtml =
     alerts.reserveLow.length > 0
@@ -309,7 +427,32 @@ export function renderHomeScreen({ state, now, navigate }) {
     html: `
       <div class="home-date">${escapeHtml(formatTodayHeading(now))}</div>
 
+      ${renderRunSwitcherHtml(activeRun)}
+
       ${backupBannerHtml}
+      ${timerAlertHtml}
+
+      <section class="card card-stack" data-testid="route-hero">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="font-weight:800;font-size:1.05rem">${escapeHtml(runMeta.label)} Walk</div>
+          <span class="pill ${progress.doneCount >= progress.totalActive && progress.totalActive > 0 ? 'pill-green' : progress.inProgressCount > 0 ? 'pill-info' : 'pill-gray'}">
+            ${progress.doneCount} of ${progress.totalActive} floors done
+          </span>
+        </div>
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" style="width:${progressPct}%"></div>
+        </div>
+        ${
+          progress.inProgressCount > 0
+            ? `<div class="small muted">${progress.inProgressCount} ${progress.inProgressCount === 1 ? 'floor paused or in progress' : 'floors paused or in progress'} — tap to resume anytime.</div>`
+            : ''
+        }
+        ${
+          resumeFloor
+            ? `<button type="button" class="btn btn-primary btn-block" id="btn-home-start-route" data-open-floor="${escapeHtml(resumeFloor.id)}">${escapeHtml(walkCtaLabel)}</button>`
+            : ''
+        }
+      </section>
 
       <button type="button" class="${alertCardClass} home-alert-hero" data-nav="alerts">
         <div>
@@ -329,7 +472,7 @@ export function renderHomeScreen({ state, now, navigate }) {
       <div class="home-grid">
         <button type="button" class="home-tile" data-nav="floors">
           <div class="home-tile-title">Floors</div>
-          <div class="home-tile-sub">${activeFloors.length} active floors</div>
+          <div class="home-tile-sub">${progress.doneCount} of ${activeFloors.length} done (${runMeta.shortLabel})</div>
         </button>
 
         <button type="button" class="home-tile" data-nav="bring">
@@ -367,6 +510,12 @@ export function renderHomeScreen({ state, now, navigate }) {
       </div>
     `,
     bind(root) {
+      root.querySelectorAll('[data-select-run]').forEach((btn) => {
+        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
+      });
+      root.querySelectorAll('[data-open-floor]').forEach((btn) => {
+        btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
+      });
       root.querySelectorAll('[data-nav]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(btn.dataset.nav));
       });
@@ -377,33 +526,46 @@ export function renderHomeScreen({ state, now, navigate }) {
 /**
  * Screen 2: Floors List
  */
-export function renderFloorsScreen({ state, now, navigate }) {
+export function renderFloorsScreen({
+  state,
+  now,
+  activeRun = getDefaultRunId(now),
+  setActiveRun = () => {},
+  navigate,
+}) {
   const alerts = computeAlerts(state, now);
   const categoryMap = buildCategoryMap(state.categories);
   const activeFloors = state.locations.filter((loc) => loc.active);
   const inactiveCount = state.locations.length - activeFloors.length;
+  const progress = getRouteProgressSummary(state, activeRun, now);
+  const resumeFloor = getRecommendedResumeFloor(state, activeRun, now);
+  const runMeta = getRunMeta(activeRun);
 
   const rowsHtml = activeFloors.length
     ? activeFloors
-        .map((loc) => {
+        .map((loc, idx) => {
           const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now);
+          const runStatus = getFloorRunStatus(state, loc.id, activeRun, now);
+          const timers = getFloorRunningTimers(loc, now);
           const lastChecked = loc.lastCheckedAt
             ? formatLocalDateTime(loc.lastCheckedAt, now)
             : 'Not checked yet';
 
-          const statusPillClass =
-            summary.color === 'red'
-              ? 'pill-red'
-              : summary.color === 'orange'
-              ? 'pill-orange'
-              : summary.color === 'green'
-              ? 'pill-green'
-              : 'pill-gray';
+          let runPill = `<span class="pill pill-gray">Stop ${idx + 1} • To check</span>`;
+          if (runStatus === 'done') {
+            runPill = `<span class="pill pill-green">Stop ${idx + 1} • Done ✓</span>`;
+          } else if (runStatus === 'in_progress') {
+            runPill = `<span class="pill pill-info">Stop ${idx + 1} • In progress</span>`;
+          }
+
+          const timerPillsHtml = timers.map((t) => renderTimerBadgeHtml(t)).join('');
 
           const alertPill =
             summary.alertCount > 0
               ? `<span class="pill ${summary.color === 'red' ? 'pill-red' : 'pill-orange'}">${summary.alertCount} ${summary.alertCount === 1 ? 'alert' : 'alerts'}</span>`
-              : `<span class="pill ${statusPillClass}">${escapeHtml(summary.statusText)}</span>`;
+              : summary.checkedCount > 0
+              ? `<span class="pill pill-green">${escapeHtml(summary.statusText)}</span>`
+              : '';
 
           const reservePill =
             summary.reserveAlertCount > 0
@@ -417,7 +579,7 @@ export function renderFloorsScreen({ state, now, navigate }) {
 
           const progressText =
             summary.totalCountable > 0
-              ? `${summary.checkedCount} of ${summary.totalCountable} checked`
+              ? `${summary.checkedCount} of ${summary.totalCountable} counted`
               : '';
 
           return `
@@ -430,6 +592,8 @@ export function renderFloorsScreen({ state, now, navigate }) {
                 </div>
                 <div class="small muted">Last checked: ${escapeHtml(lastChecked)}${progressText ? ` • ${escapeHtml(progressText)}` : ''}</div>
                 <div class="pill-row">
+                  ${runPill}
+                  ${timerPillsHtml}
                   ${alertPill}
                   ${reservePill}
                 </div>
@@ -451,14 +615,31 @@ export function renderFloorsScreen({ state, now, navigate }) {
       `
       : '';
 
+  const continueBtnHtml = resumeFloor
+    ? `
+      <button type="button" class="btn btn-primary btn-block" id="btn-continue-route" data-open-floor="${escapeHtml(resumeFloor.id)}">
+        ${
+          progress.doneCount >= progress.totalActive && progress.totalActive > 0
+            ? `Run Complete — Open ${escapeHtml(formatLocationTitle(resumeFloor))}`
+            : `Continue ${escapeHtml(runMeta.shortLabel)} Walk → ${escapeHtml(formatLocationTitle(resumeFloor))}`
+        }
+      </button>
+    `
+    : '';
+
   return {
     title: 'Floors',
-    subtitle: `${activeFloors.length} active in route order`,
+    subtitle: `${progress.doneCount} of ${activeFloors.length} done • ${runMeta.label}`,
     html: `
+      ${renderRunSwitcherHtml(activeRun)}
+      ${continueBtnHtml}
       <div class="card-stack">${rowsHtml}</div>
       ${inactiveNoteHtml}
     `,
     bind(root) {
+      root.querySelectorAll('[data-select-run]').forEach((btn) => {
+        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
+      });
       root.querySelectorAll('[data-open-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
       });
@@ -516,7 +697,7 @@ function openMachineEditorModal({ state, floor, machine = null, commit, rerender
           .map((t, idx) => {
             const schedLabel =
               t.schedule === 'twice_daily'
-                ? 'Twice daily (every 12h)'
+                ? 'Twice daily (Morning & Finishing)'
                 : t.schedule === 'weekly'
                 ? `Weekly (${getWeekdayName(t.weeklyDay)})`
                 : 'Daily';
@@ -585,7 +766,7 @@ function openMachineEditorModal({ state, floor, machine = null, commit, rerender
             <div class="form-grid-2">
               <select id="mt-task-sched" class="select">
                 <option value="daily">Daily</option>
-                <option value="twice_daily">Twice daily (12h)</option>
+                <option value="twice_daily">Twice daily (Morning & Finishing)</option>
                 <option value="weekly">Weekly</option>
               </select>
               <input id="mt-task-min" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="Minutes (optional)">
@@ -656,9 +837,17 @@ function openMachineEditorModal({ state, floor, machine = null, commit, rerender
             schedule: tSched,
             weeklyDay: tDay,
             minutes: minRaw ? Number(minRaw) : null,
+            startedAt: null,
             lastDoneAt: null,
             lastDoneDate: null,
             lastDoneWeekKey: null,
+            lastDoneMorningDate: null,
+            lastDoneFinishingDate: null,
+            prevLastDoneAt: null,
+            prevLastDoneDate: null,
+            prevLastDoneWeekKey: null,
+            prevLastDoneMorningDate: null,
+            prevLastDoneFinishingDate: null,
           });
           modalRoot.querySelector('#modal-body').innerHTML = renderModalContent();
           bindAll();
@@ -719,6 +908,8 @@ export function renderFloorDetailScreen({
   state,
   floorId,
   now,
+  activeRun = getDefaultRunId(now),
+  setActiveRun = () => {},
   navigate,
   commit,
   rerender,
@@ -740,6 +931,14 @@ export function renderFloorDetailScreen({
   const summary = getLocationStatusSummary(floor, state.items, categoryMap, alerts, now);
   const expiringSoonDays = state.settings.expiringSoonDays;
 
+  const activeFloors = state.locations.filter((loc) => loc.active);
+  const activeIdx = activeFloors.findIndex((loc) => loc.id === floor.id);
+  const nextFloor = getNextActiveFloor(state, floor.id, activeRun, now);
+  const runMeta = getRunMeta(activeRun);
+  const runStatus = getFloorRunStatus(state, floor.id, activeRun, now);
+  const runningTimers = getFloorRunningTimers(floor, now);
+  const activeFilter = floorFilterById.get(floor.id) || 'all';
+
   const progressPct =
     summary.totalCountable > 0
       ? Math.round((summary.checkedCount / summary.totalCountable) * 100)
@@ -750,6 +949,36 @@ export function renderFloorDetailScreen({
       ? `<span class="pill pill-info">${ICONS.cart} Needs cart</span>`
       : '';
 
+  const runStatusPillHtml =
+    runStatus === 'done'
+      ? `<span id="floor-run-pill" class="pill pill-green">${escapeHtml(runMeta.shortLabel)} Done ✓</span>`
+      : runStatus === 'in_progress'
+      ? `<span id="floor-run-pill" class="pill pill-info">${escapeHtml(runMeta.shortLabel)} In progress</span>`
+      : `<span id="floor-run-pill" class="pill pill-gray">${escapeHtml(runMeta.shortLabel)} To check</span>`;
+
+  const stopLabel =
+    activeIdx >= 0 ? `Stop ${activeIdx + 1} of ${activeFloors.length}` : 'Inactive floor';
+
+  const timersBannerHtml = runningTimers.length
+    ? runningTimers
+        .map((t) =>
+          t.isReady
+            ? `
+              <div class="banner banner-green">
+                <div class="banner-title">${escapeHtml(t.machine.name)} — ${escapeHtml(t.task.name)} timer ready!</div>
+                <div class="small">Tap Done in Floor & Machine Cleaning below to finish this floor.</div>
+              </div>
+            `
+            : `
+              <div class="banner banner-info">
+                <div class="banner-title">${escapeHtml(t.machine.name)} — ${escapeHtml(t.task.name)} running (${t.remainingMinutes} min left)</div>
+                <div class="small">Ready at ${escapeHtml(t.readyTimeLabel)}. Tap <strong>Pause</strong> below to check other floors while waiting.</div>
+              </div>
+            `
+        )
+        .join('')
+    : '';
+
   const pinnedNoteHtml = floor.notes?.trim()
     ? `
       <div class="banner banner-info" style="padding:11px 13px">
@@ -758,6 +987,29 @@ export function renderFloorDetailScreen({
       </div>
     `
     : '';
+
+  // Compute cleaning summary for filter counts & embedded cleaning card
+  const cleaningEntry = state.cleaning[floor.id];
+  const dailyDone = isDailyCleanDone(cleaningEntry, now);
+  const weeklyDone = isWeeklyCleanDone(cleaningEntry, now);
+  const showFloorWeekly = shouldShowWeeklyClean(now, state.settings.alwaysShowWeeklyClean);
+
+  const dueMachineTasks = [];
+  for (const machine of floor.machines || []) {
+    for (const task of machine.tasks || []) {
+      if (!shouldShowMachineTask(task, now, state.settings.alwaysShowWeeklyClean)) continue;
+      dueMachineTasks.push({
+        machine,
+        task,
+        done: isMachineTaskDone(task, now, activeRun),
+        timer: task.minutes ? getMachineTaskTimerStatus(task, now) : null,
+      });
+    }
+  }
+  const pendingCleanCount =
+    (dailyDone ? 0 : 1) +
+    (showFloorWeekly && !weeklyDone ? 1 : 0) +
+    dueMachineTasks.filter((x) => !x.done).length;
 
   // Compact collapsible Machines card (tap to expand; tap any machine row to edit/confirm)
   const machinesExpanded = expandedMachinesByFloor.has(floor.id);
@@ -823,152 +1075,299 @@ export function renderFloorDetailScreen({
     </section>
   `;
 
-  // Category & Item Cards (Milk dates live directly inside each Milk card!)
-  const categoriesHtml = state.categories
-    .map((cat) => {
-      const catItems = state.items.filter(
-        (item) => item.categoryId === cat.id && isItemEnabledOnLocation(floor, item, categoryMap)
+  // Pre-scan enabled items for filter counts
+  const enabledAll = [];
+  let needsCount = 0;
+  let milkCount = 0;
+
+  for (const item of state.items) {
+    if (!isItemEnabledOnLocation(floor, item, categoryMap)) continue;
+    const entry = getLocationItemEntry(floor, item);
+    const status = getItemStockStatus(entry, item);
+    const resStatus = getReserveStockStatus(entry, item);
+    const hasExpAlert =
+      item.tracksExpiration &&
+      floor.expirations.some(
+        (exp) => exp.itemId === item.id && Boolean(classifyExpiration(exp.date, expiringSoonDays, now))
       );
-      if (catItems.length === 0) return '';
+    const needsAttention =
+      (!entry.alwaysBring && status !== 'ok') ||
+      resStatus === 'empty' ||
+      resStatus === 'low' ||
+      hasExpAlert;
+    if (item.tracksExpiration) milkCount += 1;
+    if (needsAttention) needsCount += 1;
+    enabledAll.push({ item, entry, status, resStatus, needsAttention });
+  }
+  const enabledById = new Map(enabledAll.map((x) => [x.item.id, x]));
 
-      const itemsHtml = catItems
-        .map((item) => {
-          const entry = getLocationItemEntry(floor, item);
-          const status = getItemStockStatus(entry, item);
-          const resStatus = getReserveStockStatus(entry, item);
-          const isLevel = item.trackMode === 'level';
+  const filterBarHtml = `
+    <div class="filter-row" role="tablist" aria-label="Filter floor checklist">
+      <button type="button" class="filter-chip${activeFilter === 'all' ? ' is-active' : ''}" data-floor-filter="all">All (${enabledAll.length})</button>
+      <button type="button" class="filter-chip${activeFilter === 'needs' ? ' is-active' : ''}" data-floor-filter="needs">Needs check (${needsCount})</button>
+      <button type="button" class="filter-chip${activeFilter === 'milk' ? ' is-active' : ''}" data-floor-filter="milk">Milk & Dates (${milkCount})</button>
+      <button type="button" class="filter-chip${activeFilter === 'cleaning' ? ' is-active' : ''}" data-floor-filter="cleaning">Cleaning (${pendingCleanCount})</button>
+    </div>
+  `;
 
-          const stripeClass = stripeClassForStatus(status);
-          const badge = statusBadgeHtml(status, entry, item);
-          const exampleTag = item.isExample ? ` <span class="pill pill-gray">Example</span>` : '';
+  // Category & Item Cards (Milk dates live directly inside each Milk card!)
+  let categoriesHtml = '';
+  if (activeFilter !== 'cleaning') {
+    categoriesHtml = state.categories
+      .map((cat) => {
+        const catItems = state.items.filter((item) => {
+          const info = enabledById.get(item.id);
+          if (!info || item.categoryId !== cat.id) return false;
+          if (activeFilter === 'milk') return Boolean(item.tracksExpiration);
+          if (activeFilter === 'needs') return info.needsAttention;
+          return true;
+        });
+        if (catItems.length === 0) return '';
 
-          let activeBodyHtml = '';
-          if (entry.alwaysBring) {
-            activeBodyHtml = `
-              <div class="small muted">Always bring <strong>${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))} ${escapeHtml(item.unit || 'units')}</strong> every day (tap item name to change).</div>
-            `;
-          } else if (isLevel) {
-            activeBodyHtml = `
-              <div>
-                ${entry.reserveEnabled ? '<div class="stock-sub-label">Active (on counter)</div>' : ''}
-                ${renderLevelGridHtml({ item, currentVal: entry.activeCount, isReserve: false })}
-              </div>
-            `;
-          } else {
-            activeBodyHtml = `
-              <div>
-                ${entry.reserveEnabled ? '<div class="stock-sub-label">Active (on counter)</div>' : ''}
-                ${renderCountControlsHtml({
-                  item,
-                  currentVal: entry.activeCount,
-                  targetVal: entry.activeTarget,
-                  isReserve: false,
-                })}
-              </div>
-            `;
-          }
+        const itemsHtml = catItems
+          .map((item) => {
+            const info = enabledById.get(item.id);
+            const { entry, status, resStatus } = info;
+            const isLevel = item.trackMode === 'level';
 
-          let reserveHtml = '';
-          if (entry.reserveEnabled && !entry.alwaysBring) {
-            const resBody = isLevel
-              ? renderLevelGridHtml({ item, currentVal: entry.reserveCount, isReserve: true })
-              : renderCountControlsHtml({
-                  item,
-                  currentVal: entry.reserveCount,
-                  targetVal: entry.reserveTarget,
-                  isReserve: true,
-                });
-            reserveHtml = `
-              <div class="reserve-box">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                  <span class="stock-sub-label" style="margin:0">Reserve (target ${escapeHtml(isLevel ? 'Full' : formatAmount(entry.reserveTarget, 'count'))})</span>
-                  <span data-reserve-pill="${escapeHtml(item.id)}">${reserveBadgeHtml(resStatus)}</span>
+            const stripeClass = stripeClassForStatus(status);
+            const badge = statusBadgeHtml(status, entry, item);
+            const exampleTag = item.isExample ? ` <span class="pill pill-gray">Example</span>` : '';
+
+            let activeBodyHtml = '';
+            if (entry.alwaysBring) {
+              activeBodyHtml = `
+                <div class="small muted">Always bring <strong>${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))} ${escapeHtml(item.unit || 'units')}</strong> every day (tap item name to change).</div>
+              `;
+            } else if (isLevel) {
+              activeBodyHtml = `
+                <div>
+                  ${entry.reserveEnabled ? '<div class="stock-sub-label">Active (on counter)</div>' : ''}
+                  ${renderLevelGridHtml({ item, currentVal: entry.activeCount, isReserve: false })}
                 </div>
-                ${resBody}
-              </div>
-            `;
-          }
+              `;
+            } else {
+              activeBodyHtml = `
+                <div>
+                  ${entry.reserveEnabled ? '<div class="stock-sub-label">Active (on counter)</div>' : ''}
+                  ${renderCountControlsHtml({
+                    item,
+                    currentVal: entry.activeCount,
+                    targetVal: entry.activeTarget,
+                    isReserve: false,
+                  })}
+                </div>
+              `;
+            }
 
-          // Inline Expiration Dates directly inside Milk / expiration-tracked cards
-          let milkDatesHtml = '';
-          if (item.tracksExpiration) {
-            const itemExps = floor.expirations.filter((exp) => exp.itemId === item.id);
-            const expRowsHtml = itemExps
-              .map((exp) => {
-                const expStatus = classifyExpiration(exp.date, expiringSoonDays, now);
-                let rowClass = 'milk-date-row';
-                if (expStatus?.status === 'expired') rowClass = 'milk-date-row is-expired';
-                else if (expStatus?.status === 'expiring_soon') rowClass = 'milk-date-row is-soon';
+            let reserveHtml = '';
+            if (entry.reserveEnabled && !entry.alwaysBring) {
+              const resBody = isLevel
+                ? renderLevelGridHtml({ item, currentVal: entry.reserveCount, isReserve: true })
+                : renderCountControlsHtml({
+                    item,
+                    currentVal: entry.reserveCount,
+                    targetVal: entry.reserveTarget,
+                    isReserve: true,
+                  });
+              reserveHtml = `
+                <div class="reserve-box">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                    <span class="stock-sub-label" style="margin:0">Reserve (target ${escapeHtml(isLevel ? 'Full' : formatAmount(entry.reserveTarget, 'count'))})</span>
+                    <span data-reserve-pill="${escapeHtml(item.id)}">${reserveBadgeHtml(resStatus)}</span>
+                  </div>
+                  ${resBody}
+                </div>
+              `;
+            }
 
-                const mainText = [
-                  formatLocalDate(exp.date),
-                  exp.fullness || null,
-                  exp.qty ? `Qty ${exp.qty}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' • ');
+            // Inline Expiration Dates directly inside Milk / expiration-tracked cards
+            let milkDatesHtml = '';
+            if (item.tracksExpiration) {
+              const itemExps = floor.expirations.filter((exp) => exp.itemId === item.id);
+              const expRowsHtml = itemExps
+                .map((exp) => {
+                  const expStatus = classifyExpiration(exp.date, expiringSoonDays, now);
+                  let rowClass = 'milk-date-row';
+                  if (expStatus?.status === 'expired') rowClass = 'milk-date-row is-expired';
+                  else if (expStatus?.status === 'expiring_soon') rowClass = 'milk-date-row is-soon';
 
-                return `
-                  <div class="${rowClass}">
-                    <div style="min-width:0;flex:1">
-                      <div style="font-weight:700;font-size:0.93rem">${escapeHtml(mainText)}</div>
-                      <div class="small muted">${escapeHtml(expStatus ? expStatus.label : '')}</div>
+                  const mainText = [
+                    formatLocalDate(exp.date),
+                    exp.fullness || null,
+                    exp.qty ? `Qty ${exp.qty}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' • ');
+
+                  return `
+                    <div class="${rowClass}">
+                      <div style="min-width:0;flex:1">
+                        <div style="font-weight:700;font-size:0.93rem">${escapeHtml(mainText)}</div>
+                        <div class="small muted">${escapeHtml(expStatus ? expStatus.label : '')}</div>
+                      </div>
+                      <button type="button" class="date-del-x" data-del-exp="${escapeHtml(exp.id)}" aria-label="Delete ${escapeHtml(item.name)} date">×</button>
                     </div>
-                    <button type="button" class="date-del-x" data-del-exp="${escapeHtml(exp.id)}" aria-label="Delete ${escapeHtml(item.name)} date">×</button>
-                  </div>
-                `;
-              })
-              .join('');
+                  `;
+                })
+                .join('');
 
-            milkDatesHtml = `
-              <div class="milk-dates-strip">
-                <div class="milk-dates-head">
-                  <span class="small muted" style="font-weight:600">${itemExps.length ? `Dates (${itemExps.length})` : 'No dates saved'}</span>
-                  <button type="button" class="date-add-btn" data-add-exp="${escapeHtml(item.id)}">+ Add date</button>
+              milkDatesHtml = `
+                <div class="milk-dates-strip">
+                  <div class="milk-dates-head">
+                    <span class="small muted" style="font-weight:600">${itemExps.length ? `Dates (${itemExps.length})` : 'No dates saved'}</span>
+                    <button type="button" class="date-add-btn" data-add-exp="${escapeHtml(item.id)}">+ Add date</button>
+                  </div>
+                  ${expRowsHtml}
                 </div>
-                ${expRowsHtml}
+              `;
+            }
+
+            return `
+              <div class="item-card ${stripeClass}" data-item-card="${escapeHtml(item.id)}">
+                <div class="item-top">
+                  <button type="button" class="item-head-btn" data-item-options="${escapeHtml(item.id)}">
+                    <div style="min-width:0">
+                      <div class="item-name">${escapeHtml(item.name)}${exampleTag}</div>
+                      <div class="item-meta">${escapeHtml(item.unit || 'units')}${
+              !entry.alwaysBring && !isLevel ? ` • Target ${formatAmount(entry.activeTarget, 'count')}` : ''
+            }</div>
+                    </div>
+                    <div class="pill-row">
+                      <span data-status-pill="${escapeHtml(item.id)}">${badge}</span>
+                      <span class="item-more-dot" aria-label="More options">•••</span>
+                    </div>
+                  </button>
+                </div>
+                ${activeBodyHtml}
+                ${reserveHtml}
+                ${milkDatesHtml}
               </div>
             `;
-          }
+          })
+          .join('');
 
-          return `
-            <div class="item-card ${stripeClass}" data-item-card="${escapeHtml(item.id)}">
-              <div class="item-top">
-                <button type="button" class="item-head-btn" data-item-options="${escapeHtml(item.id)}">
-                  <div style="min-width:0">
-                    <div class="item-name">${escapeHtml(item.name)}${exampleTag}</div>
-                    <div class="item-meta">${escapeHtml(item.unit || 'units')}${
-            !entry.alwaysBring && !isLevel ? ` • Target ${formatAmount(entry.activeTarget, 'count')}` : ''
-          }</div>
-                  </div>
-                  <div class="pill-row">
-                    <span data-status-pill="${escapeHtml(item.id)}">${badge}</span>
-                    <span class="item-more-dot" aria-label="More options">•••</span>
-                  </div>
-                </button>
-              </div>
-              ${activeBodyHtml}
-              ${reserveHtml}
-              ${milkDatesHtml}
-            </div>
-          `;
-        })
-        .join('');
+        return `
+          <section class="card-stack">
+            <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
+            ${itemsHtml}
+          </section>
+        `;
+      })
+      .join('');
+
+    if (!categoriesHtml) {
+      if (activeFilter === 'needs') {
+        categoriesHtml = `
+          <div class="banner banner-green">
+            <div class="banner-title">All supplies look good!</div>
+            <div class="small">Every enabled supply on this floor hits target with no expiring dates.</div>
+          </div>
+        `;
+      } else if (activeFilter === 'milk') {
+        categoriesHtml = `<div class="card small muted">No expiration-tracked items enabled on this floor.</div>`;
+      } else {
+        categoriesHtml = `<div class="card">No items enabled for this floor yet. Open Machines or Floor Info to enable items.</div>`;
+      }
+    }
+  }
+
+  // Embedded Floor & Machine Cleaning card
+  const dailyCleanRowHtml = `
+    <button type="button" class="check-row${dailyDone ? ' is-checked' : ''}" data-daily-floor="${escapeHtml(floor.id)}">
+      <span class="check-box" aria-hidden="true">${dailyDone ? '✓' : ''}</span>
+      <div class="check-body">
+        <div class="check-title">Floor daily clean</div>
+        <div class="small muted">Last done: ${escapeHtml(cleaningEntry?.lastDailyAt ? formatLocalDateTime(cleaningEntry.lastDailyAt, now) : 'Never')}</div>
+      </div>
+      <span class="pill ${dailyDone ? 'pill-green' : 'pill-gray'}">${dailyDone ? 'Done' : 'To do'}</span>
+    </button>
+  `;
+
+  const weeklyCleanRowHtml = showFloorWeekly
+    ? `
+      <button type="button" class="check-row${weeklyDone ? ' is-checked' : ''}" data-weekly-floor="${escapeHtml(floor.id)}">
+        <span class="check-box" aria-hidden="true">${weeklyDone ? '✓' : ''}</span>
+        <div class="check-body">
+          <div class="check-title">Floor weekly deep clean</div>
+          <div class="small muted">Last done: ${escapeHtml(cleaningEntry?.lastWeeklyAt ? formatLocalDateTime(cleaningEntry.lastWeeklyAt, now) : 'Never')}</div>
+        </div>
+        <span class="pill ${weeklyDone ? 'pill-green' : 'pill-gray'}">${weeklyDone ? 'Done' : 'To do'}</span>
+      </button>
+    `
+    : '';
+
+  const machineTaskRowsHtml = dueMachineTasks
+    .map(({ machine, task, done, timer }) => {
+      const schedText =
+        task.schedule === 'twice_daily'
+          ? `Morning & Finishing (${runMeta.shortLabel})`
+          : task.schedule === 'weekly'
+          ? `Weekly (${getWeekdayName(task.weeklyDay)})`
+          : 'Daily';
+      const minText = task.minutes ? ` • ${task.minutes} min` : '';
+      const lastText = task.lastDoneAt ? formatLocalDateTime(task.lastDoneAt, now) : 'Never';
+      const statusPill = done
+        ? `<span class="pill pill-green">Done</span>`
+        : timer
+        ? `<span class="pill ${timer.isReady ? 'pill-green' : 'pill-info'}">${timer.isReady ? 'Ready' : `${timer.remainingMinutes}m`}</span>`
+        : `<span class="pill pill-gray">To do</span>`;
+
+      const timerSubHtml = !done && timer ? `<div style="margin-top:4px">${renderTimerBadgeHtml(timer)}</div>` : '';
+
+      const startTimerBtn =
+        task.minutes && !done && !timer
+          ? `<button type="button" class="btn btn-secondary btn-compact" data-start-timer="${escapeHtml(floor.id)}::${escapeHtml(machine.id)}::${escapeHtml(task.id)}">Start ${task.minutes}m</button>`
+          : '';
 
       return `
-        <section class="card-stack">
-          <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
-          ${itemsHtml}
-        </section>
+        <div style="display:flex;align-items:stretch;gap:8px">
+          <button type="button" class="check-row${done ? ' is-checked' : ''}" style="flex:1;min-width:0" data-machine-task="${escapeHtml(floor.id)}::${escapeHtml(machine.id)}::${escapeHtml(task.id)}">
+            <span class="check-box" aria-hidden="true">${done ? '✓' : ''}</span>
+            <div class="check-body">
+              <div class="check-title">${escapeHtml(machine.name)} — ${escapeHtml(task.name)}</div>
+              <div class="small muted">${escapeHtml(schedText + minText)} • Last: ${escapeHtml(lastText)}</div>
+              ${timerSubHtml}
+            </div>
+            ${statusPill}
+          </button>
+          ${startTimerBtn}
+        </div>
       `;
     })
     .join('');
+
+  const showCleaningCard =
+    activeFilter === 'all' ||
+    activeFilter === 'cleaning' ||
+    (activeFilter === 'needs' && pendingCleanCount > 0);
+
+  const cleaningSectionHtml = showCleaningCard
+    ? `
+      <section class="card card-stack" id="floor-cleaning-section">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="font-weight:800;font-size:1.05rem">Floor & Machine Cleaning</div>
+          <span class="pill ${pendingCleanCount === 0 ? 'pill-green' : 'pill-gray'}">${
+            pendingCleanCount === 0 ? 'All done ✓' : `${pendingCleanCount} to do`
+          }</span>
+        </div>
+        ${dailyCleanRowHtml}
+        ${weeklyCleanRowHtml}
+        ${machineTaskRowsHtml}
+      </section>
+    `
+    : '';
 
   const notesLastEdited = floor.notesUpdatedAt
     ? `Last edited: ${formatLocalDateTime(floor.notesUpdatedAt, now)}`
     : floor.notes?.trim()
     ? 'Preloaded note'
     : 'Not edited yet';
+
+  const pauseBtnLabel = nextFloor ? `Pause → Next` : 'Pause Floor';
+  const finishBtnLabel = nextFloor
+    ? `Finish → ${formatLocationTitle(nextFloor).replace(/^Floor /, 'F')}`
+    : 'Finish Floor ✓';
 
   return {
     title: formatLocationTitle(floor),
@@ -978,28 +1377,42 @@ export function renderFloorDetailScreen({
     backTo: 'floors',
     headerActionHtml: `<button type="button" class="btn btn-secondary btn-compact" id="btn-edit-this-floor">Floor Info</button>`,
     html: `
+      ${renderRunSwitcherHtml(activeRun)}
+
       <div class="card card-stack">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div style="font-weight:700">${escapeHtml(summary.checkedCount)} of ${escapeHtml(summary.totalCountable)} checked</div>
-          ${cartBadge}
+          <div id="floor-progress-label" style="font-weight:700">${escapeHtml(stopLabel)} • ${escapeHtml(summary.checkedCount)} of ${escapeHtml(summary.totalCountable)} counted</div>
+          <div class="pill-row">
+            ${runStatusPillHtml}
+            ${cartBadge}
+          </div>
         </div>
         <div class="progress-track" aria-hidden="true">
           <div class="progress-fill" style="width:${progressPct}%"></div>
         </div>
         <div class="btn-row">
-          <button type="button" class="btn btn-primary" style="flex:2" id="btn-mark-floor-checked">
-            Mark Floor Checked
+          <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="btn-fill-all-floor">
+            Fill All to Target
           </button>
-          <button type="button" class="btn btn-secondary" style="flex:1" id="btn-fill-all-floor">
-            Fill All
+          <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="btn-mark-floor-checked">
+            Mark Checked
           </button>
         </div>
       </div>
 
+      ${timersBannerHtml}
       ${pinnedNoteHtml}
       ${machinesSectionHtml}
+      ${filterBarHtml}
 
-      ${categoriesHtml || '<div class="card">No items enabled for this floor yet. Open Machines or Floor Info to enable items.</div>'}
+      ${categoriesHtml}
+
+      ${cleaningSectionHtml}
+
+      <div class="route-action-bar">
+        <button type="button" class="btn btn-secondary" id="btn-pause-next-floor">${escapeHtml(pauseBtnLabel)}</button>
+        <button type="button" class="btn btn-primary" id="btn-finish-floor">${escapeHtml(finishBtnLabel)}</button>
+      </div>
 
       <section class="card card-stack">
         <label class="field-label" for="floor-notes-box">Floor Notes</label>
@@ -1013,17 +1426,110 @@ export function renderFloorDetailScreen({
         editBtn.addEventListener('click', () => navigate(`settings-floor:${floor.id}`));
       }
 
+      root.querySelectorAll('[data-select-run]').forEach((btn) => {
+        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
+      });
+
+      root.querySelectorAll('[data-floor-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          floorFilterById.set(floor.id, btn.dataset.floorFilter);
+          rerender();
+        });
+      });
+
       root.querySelector('#btn-toggle-machines').addEventListener('click', () => {
         if (expandedMachinesByFloor.has(floor.id)) expandedMachinesByFloor.delete(floor.id);
         else expandedMachinesByFloor.add(floor.id);
         rerender();
       });
 
+      const finishFloorAndAdvance = async () => {
+        const nowClick = new Date();
+        setFloorRunStatus(state, floor.id, activeRun, 'done', nowClick);
+        markLocationChecked(state, floor.id, nowClick);
+        await commit();
+        const nextAfterFinish = getNextActiveFloor(state, floor.id, activeRun, nowClick);
+        if (nextAfterFinish) {
+          showToast(`${formatLocationTitle(floor)} finished → ${formatLocationTitle(nextAfterFinish)}`);
+          navigate(`floor:${nextAfterFinish.id}`);
+        } else {
+          showToast(`${formatLocationTitle(floor)} finished — run complete!`);
+          navigate('floors');
+        }
+      };
+
       root.querySelector('#btn-mark-floor-checked').addEventListener('click', async () => {
-        markLocationChecked(state, floor.id, new Date());
+        const nowClick = new Date();
+        markLocationChecked(state, floor.id, nowClick);
+        touchFloorInProgress(state, floor.id, activeRun, nowClick);
         await commit();
         showToast(`${formatLocationTitle(floor)} marked checked`);
         rerender();
+      });
+
+      root.querySelector('#btn-pause-next-floor').addEventListener('click', async () => {
+        const nowClick = new Date();
+        setFloorRunStatus(state, floor.id, activeRun, 'in_progress', nowClick);
+        await commit();
+        if (nextFloor) {
+          showToast(`${formatLocationTitle(floor)} paused → ${formatLocationTitle(nextFloor)}`);
+          navigate(`floor:${nextFloor.id}`);
+        } else {
+          showToast(`${formatLocationTitle(floor)} saved in progress`);
+          navigate('floors');
+        }
+      });
+
+      root.querySelector('#btn-finish-floor').addEventListener('click', async () => {
+        const check = getFloorFinishCheck(state, floor.id, new Date());
+        if (!check.needsWarning) {
+          await finishFloorAndAdvance();
+          return;
+        }
+        const reasonsHtml = check.reasons
+          .map((r) => `<li>${escapeHtml(r)}</li>`)
+          .join('');
+        openModal({
+          title: `Before finishing ${formatLocationTitle(floor)}…`,
+          bodyHtml: `
+            <div class="card-stack">
+              <div class="banner banner-orange">
+                <div class="banner-title">Still open on this floor</div>
+                <ul style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px">
+                  ${reasonsHtml}
+                </ul>
+              </div>
+              <div class="small muted">Uncounted items stay marked <strong>Not counted</strong> so they won't trigger fake low alerts.</div>
+              <button type="button" class="btn btn-primary btn-block" id="ff-keep-checking">Keep Checking</button>
+              <button type="button" class="btn btn-secondary btn-block" id="ff-pause-next">${
+                nextFloor
+                  ? `Pause & Go to ${escapeHtml(formatLocationTitle(nextFloor))}`
+                  : 'Pause Floor for Later'
+              }</button>
+              <button type="button" class="btn btn-secondary btn-block" id="ff-finish-anyway">Finish Anyway (Keep Uncounted)</button>
+            </div>
+          `,
+          onMount(modalRoot, close) {
+            modalRoot.querySelector('#ff-keep-checking').addEventListener('click', () => close());
+            modalRoot.querySelector('#ff-pause-next').addEventListener('click', async () => {
+              const nowClick = new Date();
+              setFloorRunStatus(state, floor.id, activeRun, 'in_progress', nowClick);
+              await commit();
+              close();
+              if (nextFloor) {
+                showToast(`${formatLocationTitle(floor)} paused → ${formatLocationTitle(nextFloor)}`);
+                navigate(`floor:${nextFloor.id}`);
+              } else {
+                showToast(`${formatLocationTitle(floor)} saved in progress`);
+                navigate('floors');
+              }
+            });
+            modalRoot.querySelector('#ff-finish-anyway').addEventListener('click', async () => {
+              close();
+              await finishFloorAndAdvance();
+            });
+          },
+        });
       });
 
       root.querySelector('#btn-fill-all-floor').addEventListener('click', async () => {
@@ -1035,10 +1541,64 @@ export function renderFloorDetailScreen({
           dangerous: false,
         });
         if (!ok) return;
-        fillAllLocationItemsToTarget(state, floor.id, new Date());
+        const nowClick = new Date();
+        fillAllLocationItemsToTarget(state, floor.id, nowClick);
+        touchFloorInProgress(state, floor.id, activeRun, nowClick);
         await commit();
         showToast('Floor filled to target');
         rerender();
+      });
+
+      // Floor & machine cleaning controls directly on the floor page
+      root.querySelectorAll('[data-daily-floor]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const nowClick = new Date();
+          toggleDailyClean(state, btn.dataset.dailyFloor, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+        });
+      });
+
+      root.querySelectorAll('[data-weekly-floor]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const nowClick = new Date();
+          toggleWeeklyClean(state, btn.dataset.weeklyFloor, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+        });
+      });
+
+      root.querySelectorAll('[data-start-timer]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const [locId, machId, taskId] = btn.dataset.startTimer.split('::');
+          const timer = startMachineTaskTimer(state, locId, machId, taskId, activeRun, new Date());
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+          if (timer) {
+            showToast(`Timer started • Ready at ${timer.readyTimeLabel} — tap Pause to walk other floors`);
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-machine-task]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const [locId, machId, taskId] = btn.dataset.machineTask.split('::');
+          const nowClick = new Date();
+          toggleMachineTask(state, locId, machId, taskId, nowClick, activeRun);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+        });
       });
 
       const addMachineBtn = root.querySelector('#btn-add-machine');
@@ -1065,6 +1625,7 @@ export function renderFloorDetailScreen({
               floor,
               item,
               now: new Date(),
+              activeRun,
               commit,
               rerender,
             });
@@ -1084,6 +1645,7 @@ export function renderFloorDetailScreen({
           });
           if (!ok) return;
           deleteLocationExpiration(state, floor.id, expId);
+          touchFloorInProgress(state, floor.id, activeRun, new Date());
           await commit();
           showToast('Expiration date deleted');
           rerender();
@@ -1094,7 +1656,9 @@ export function renderFloorDetailScreen({
       root.querySelectorAll('[data-active-step]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
-          stepLocationItemCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.activeStep), new Date());
+          const nowClick = new Date();
+          stepLocationItemCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.activeStep), nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
@@ -1105,7 +1669,9 @@ export function renderFloorDetailScreen({
       root.querySelectorAll('[data-reserve-step]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
-          stepLocationReserveCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.reserveStep), new Date());
+          const nowClick = new Date();
+          stepLocationReserveCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.reserveStep), nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
@@ -1116,7 +1682,9 @@ export function renderFloorDetailScreen({
       root.querySelectorAll('[data-active-level]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
-          setLocationItemCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.activeLevel), new Date());
+          const nowClick = new Date();
+          setLocationItemCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.activeLevel), nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
@@ -1127,7 +1695,9 @@ export function renderFloorDetailScreen({
       root.querySelectorAll('[data-reserve-level]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
-          setLocationReserveCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.reserveLevel), new Date());
+          const nowClick = new Date();
+          setLocationReserveCount(state, floor.id, btn.dataset.itemId, Number(btn.dataset.reserveLevel), nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
@@ -1145,7 +1715,9 @@ export function renderFloorDetailScreen({
           const itemObj = itemMap.get(itemId);
           const cleaned = input.value.trim().replace(/[^0-9.]/g, '');
           const nextCount = cleaned === '' ? null : Number(cleaned);
-          setLocationItemCount(state, floor.id, itemId, nextCount, new Date());
+          const nowClick = new Date();
+          setLocationItemCount(state, floor.id, itemId, nextCount, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
 
           if (itemObj) {
@@ -1169,9 +1741,24 @@ export function renderFloorDetailScreen({
               pillWrap.innerHTML = statusBadgeHtml(status, entry, itemObj);
             }
           }
+          const updatedSummary = getLocationStatusSummary(floor, state.items, categoryMap, computeAlerts(state, nowClick), nowClick);
+          const progLabel = root.querySelector('#floor-progress-label');
+          if (progLabel) {
+            progLabel.textContent = `${stopLabel} • ${updatedSummary.checkedCount} of ${updatedSummary.totalCountable} counted`;
+          }
+          const fillBar = root.querySelector('.progress-fill');
+          if (fillBar && updatedSummary.totalCountable > 0) {
+            fillBar.style.width = `${Math.round((updatedSummary.checkedCount / updatedSummary.totalCountable) * 100)}%`;
+          }
+          const updatedStatus = getFloorRunStatus(state, floor.id, activeRun, nowClick);
+          const statusPillEl = root.querySelector('#floor-run-pill');
+          if (statusPillEl && updatedStatus === 'in_progress') {
+            statusPillEl.className = 'pill pill-info';
+            statusPillEl.textContent = `${runMeta.shortLabel} In progress`;
+          }
           const subtitleEl = document.querySelector('#app-header .header-subtitle');
           if (subtitleEl) {
-            subtitleEl.textContent = `Last checked: ${formatLocalDateTime(floor.lastCheckedAt, new Date())}`;
+            subtitleEl.textContent = `Last checked: ${formatLocalDateTime(floor.lastCheckedAt, nowClick)}`;
           }
         });
       });
@@ -1187,7 +1774,9 @@ export function renderFloorDetailScreen({
           const itemObj = itemMap.get(itemId);
           const cleaned = input.value.trim().replace(/[^0-9.]/g, '');
           const nextCount = cleaned === '' ? null : Number(cleaned);
-          setLocationReserveCount(state, floor.id, itemId, nextCount, new Date());
+          const nowClick = new Date();
+          setLocationReserveCount(state, floor.id, itemId, nextCount, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
 
           if (itemObj) {
@@ -1204,7 +1793,9 @@ export function renderFloorDetailScreen({
       root.querySelectorAll('[data-fill-item]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
-          fillItemToTarget(state, floor.id, btn.dataset.fillItem, new Date());
+          const nowClick = new Date();
+          fillItemToTarget(state, floor.id, btn.dataset.fillItem, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           showToast('Filled to target');
           rerender();
@@ -1483,7 +2074,7 @@ export function renderAlertsScreen({ state, now, navigate }) {
 }
 
 /**
- * Screen 5: Bring List
+ * Screen 5: Bring List (Aligned to Morning 6:30 AM, Finishing 12:00 PM, Friday reserve + 1-tap Delivered)
  */
 export function renderBringScreen({ state, now, navigate, commit, rerender }) {
   const bring = computeBringList(state, now);
@@ -1526,7 +2117,7 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
               `;
             })
             .join('')
-        : `<div class="small muted">No cart items needed in this group — all refills below come from floor reserves.</div>`;
+        : `<div class="small muted">No cart items needed in this run — refills below come from floor reserves.</div>`;
 
       const floorsHtml = group.floors
         .map((floorGroup) => {
@@ -1541,8 +2132,8 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
               const unit = row.item.unit ? ` ${row.item.unit}` : '';
 
               let statusTag = '';
-              if (row.isAlwaysBring) statusTag = `<span class="pill pill-info">Always bring</span>`;
-              else if (row.isReserveRefill) statusTag = `<span class="pill pill-orange">Reserve refill</span>`;
+              if (row.isAlwaysBring) statusTag = `<span class="pill pill-info">Always</span>`;
+              else if (row.isReserveRefill) statusTag = `<span class="pill pill-orange">Reserve</span>`;
               else if (row.status === 'out') statusTag = `<span class="pill pill-red">OUT</span>`;
               else statusTag = `<span class="pill pill-orange">LOW</span>`;
 
@@ -1550,24 +2141,38 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
               if (row.isAlwaysBring) {
                 sourceText = `Bring ${formatAmount(row.fromCart, 'count')}${unit} from cart`;
               } else if (row.isReserveRefill) {
-                sourceText = `Bring ${formatAmount(row.fromCart, mode)}${unit} from cart for reserve (Now ${formatAmount(row.reserveCount, mode)} → ${formatAmount(row.reserveTarget, mode)})`;
+                sourceText = `Bring ${formatAmount(row.fromCart, mode)}${unit} for reserve (${formatAmount(row.reserveCount, mode)} → ${formatAmount(row.reserveTarget, mode)})`;
               } else if (row.fromReserve > 0 && row.fromCart > 0) {
-                sourceText = `Take ${formatAmount(row.fromReserve, mode)} from floor reserve + bring ${formatAmount(row.fromCart, mode)} from cart`;
+                sourceText = `Use ${formatAmount(row.fromReserve, mode)} reserve + ${formatAmount(row.fromCart, mode)} cart`;
               } else if (row.fromReserve > 0) {
-                sourceText = `Take ${formatAmount(row.fromReserve, mode)} from floor reserve (0 from cart)`;
+                sourceText = `Move ${formatAmount(row.fromReserve, mode)} from floor reserve (0 cart)`;
               } else {
                 sourceText = `Bring ${formatAmount(row.fromCart, mode)}${unit} from cart`;
               }
 
+              const deliverBtnHtml = !row.isAlwaysBring
+                ? `
+                  <button
+                    type="button"
+                    class="deliver-btn"
+                    data-deliver-line="${escapeHtml(floorGroup.location.id)}::${escapeHtml(row.item.id)}::${row.isReserveRefill ? '1' : '0'}::${row.fromReserve}"
+                    aria-label="Mark ${escapeHtml(row.item.name)} delivered to ${escapeHtml(formatLocationTitle(floorGroup.location))}"
+                  >${row.fromCart === 0 && row.fromReserve > 0 ? 'Moved ✓' : 'Delivered ✓'}</button>
+                `
+                : '';
+
               return `
-                <button type="button" class="check-row${pickedClass}" data-toggle-key="${escapeHtml(row.key)}">
-                  <span class="check-box" aria-hidden="true">${row.pickedUp ? '✓' : ''}</span>
-                  <div class="check-body">
-                    <div class="check-title">${escapeHtml(row.item.name)}</div>
-                    <div class="small muted">${escapeHtml(sourceText)}</div>
-                  </div>
-                  ${statusTag}
-                </button>
+                <div style="display:flex;align-items:stretch;gap:8px">
+                  <button type="button" class="check-row${pickedClass}" style="flex:1;min-width:0" data-toggle-key="${escapeHtml(row.key)}">
+                    <span class="check-box" aria-hidden="true">${row.pickedUp ? '✓' : ''}</span>
+                    <div class="check-body">
+                      <div class="check-title">${escapeHtml(row.item.name)}</div>
+                      <div class="small muted">${escapeHtml(sourceText)}</div>
+                    </div>
+                    ${statusTag}
+                  </button>
+                  ${deliverBtnHtml}
+                </div>
               `;
             })
             .join('');
@@ -1590,7 +2195,7 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
         <section class="card-stack">
           <h3 class="section-heading">${escapeHtml(group.label)}</h3>
           <div class="bring-totals-box">
-            <div class="small" style="font-weight:700">CART TOTALS (${escapeHtml(group.label.toUpperCase())})</div>
+            <div class="small" style="font-weight:700">CART TOTALS</div>
             ${totalsHtml}
           </div>
           ${floorsHtml}
@@ -1601,8 +2206,9 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
 
   return {
     title: 'Bring List',
-    subtitle: `${bring.remainingLines} remaining • ${bring.pickedUpLines} picked up`,
+    subtitle: `${bring.remainingLines} remaining • ${bring.pickedUpLines} on cart`,
     html: `
+      <div class="small muted">Tap an item to check it onto your cart. Tap <strong>Delivered ✓</strong> once placed on a floor to update its count to target.</div>
       <div class="btn-row">
         <button type="button" class="btn btn-secondary btn-block" id="btn-clear-picked" ${bring.pickedUpLines === 0 ? 'disabled' : ''}>
           Clear Checked Items (${bring.pickedUpLines})
@@ -1646,6 +2252,34 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
         });
       });
 
+      root.querySelectorAll('[data-deliver-line]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const [locId, itemId, resFlag, fromResRaw] = btn.dataset.deliverLine.split('::');
+          const snap = markBringLineDelivered(
+            state,
+            locId,
+            itemId,
+            {
+              isReserveRefill: resFlag === '1',
+              fromReserve: Number(fromResRaw) || 0,
+            },
+            new Date()
+          );
+          if (!snap) return;
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+          showToastWithAction('Floor updated to target', 'Undo', async () => {
+            if (undoBringLineDelivered(state, snap)) {
+              await commit();
+              rerender();
+              showToast('Delivery undone');
+            }
+          });
+        });
+      });
+
       root.querySelectorAll('[data-jump-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.jumpFloor}`));
       });
@@ -1656,12 +2290,21 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
 /**
  * Screen 6: Cleaning (Floor Daily/Weekly + Repeating Machine Tasks under each floor)
  */
-export function renderCleaningScreen({ state, now, commit, rerender }) {
+export function renderCleaningScreen({
+  state,
+  now,
+  activeRun = getDefaultRunId(now),
+  setActiveRun = () => {},
+  navigate,
+  commit,
+  rerender,
+}) {
   const activeFloors = state.locations.filter((loc) => loc.active);
   const dailyDoneCount = activeFloors.filter((loc) =>
     isDailyCleanDone(state.cleaning[loc.id], now)
   ).length;
   const showFloorWeekly = shouldShowWeeklyClean(now, state.settings.alwaysShowWeeklyClean);
+  const runMeta = getRunMeta(activeRun);
 
   const floorSectionsHtml = activeFloors.length
     ? activeFloors
@@ -1698,32 +2341,52 @@ export function renderCleaningScreen({ state, now, commit, rerender }) {
           for (const machine of loc.machines || []) {
             for (const task of machine.tasks || []) {
               if (!shouldShowMachineTask(task, now, state.settings.alwaysShowWeeklyClean)) continue;
-              const done = isMachineTaskDone(task, now);
+              const done = isMachineTaskDone(task, now, activeRun);
+              const timer = task.minutes ? getMachineTaskTimerStatus(task, now) : null;
               const schedText =
                 task.schedule === 'twice_daily'
-                  ? 'Every 12h'
+                  ? `Morning & Finishing (${runMeta.shortLabel})`
                   : task.schedule === 'weekly'
                   ? `Weekly (${getWeekdayName(task.weeklyDay)})`
                   : 'Daily';
               const minText = task.minutes ? ` • ${task.minutes} min` : '';
               const lastText = task.lastDoneAt ? formatLocalDateTime(task.lastDoneAt, now) : 'Never';
+              const statusPill = done
+                ? `<span class="pill pill-green">Done</span>`
+                : timer
+                ? `<span class="pill ${timer.isReady ? 'pill-green' : 'pill-info'}">${timer.isReady ? 'Ready' : `${timer.remainingMinutes}m`}</span>`
+                : `<span class="pill pill-gray">To do</span>`;
+
+              const timerSubHtml = !done && timer ? `<div style="margin-top:4px">${renderTimerBadgeHtml(timer)}</div>` : '';
+
+              const startTimerBtn =
+                task.minutes && !done && !timer
+                  ? `<button type="button" class="btn btn-secondary btn-compact" data-start-timer="${escapeHtml(loc.id)}::${escapeHtml(machine.id)}::${escapeHtml(task.id)}">Start ${task.minutes}m</button>`
+                  : '';
 
               machineRows.push(`
-                <button type="button" class="check-row${done ? ' is-checked' : ''}" data-machine-task="${escapeHtml(loc.id)}::${escapeHtml(machine.id)}::${escapeHtml(task.id)}">
-                  <span class="check-box" aria-hidden="true">${done ? '✓' : ''}</span>
-                  <div class="check-body">
-                    <div class="check-title">${escapeHtml(machine.name)} — ${escapeHtml(task.name)}</div>
-                    <div class="small muted">${escapeHtml(schedText + minText)} • Last done: ${escapeHtml(lastText)}</div>
-                  </div>
-                  <span class="pill ${done ? 'pill-green' : 'pill-gray'}">${done ? 'Done' : 'To do'}</span>
-                </button>
+                <div style="display:flex;align-items:stretch;gap:8px">
+                  <button type="button" class="check-row${done ? ' is-checked' : ''}" style="flex:1;min-width:0" data-machine-task="${escapeHtml(loc.id)}::${escapeHtml(machine.id)}::${escapeHtml(task.id)}">
+                    <span class="check-box" aria-hidden="true">${done ? '✓' : ''}</span>
+                    <div class="check-body">
+                      <div class="check-title">${escapeHtml(machine.name)} — ${escapeHtml(task.name)}</div>
+                      <div class="small muted">${escapeHtml(schedText + minText)} • Last: ${escapeHtml(lastText)}</div>
+                      ${timerSubHtml}
+                    </div>
+                    ${statusPill}
+                  </button>
+                  ${startTimerBtn}
+                </div>
               `);
             }
           }
 
           return `
             <section class="card card-stack">
-              <div style="font-weight:800;font-size:1.08rem">${escapeHtml(formatLocationTitle(loc))}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <div style="font-weight:800;font-size:1.08rem">${escapeHtml(formatLocationTitle(loc))}</div>
+                <button type="button" class="btn btn-secondary btn-compact" data-open-floor="${escapeHtml(loc.id)}">Open Floor ›</button>
+              </div>
               ${dailyRow}
               ${weeklyRow}
               ${machineRows.join('')}
@@ -1741,15 +2404,25 @@ export function renderCleaningScreen({ state, now, commit, rerender }) {
     title: 'Cleaning',
     subtitle: `${dailyDoneCount} of ${activeFloors.length} floors cleaned today`,
     html: `
-      <div class="small muted">Daily tasks reset at local midnight. Twice-daily machine tasks reset every 12 hours. Weekly tasks reset Monday.</div>
+      ${renderRunSwitcherHtml(activeRun)}
+      <div class="small muted">Daily tasks reset at local midnight. Twice-daily machine tasks track Morning (6:30 AM) and Finishing (12:00 PM) separately.</div>
       ${floorSectionsHtml}
       ${weeklyNoteHtml}
     `,
     bind(root) {
+      root.querySelectorAll('[data-select-run]').forEach((btn) => {
+        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
+      });
+
+      root.querySelectorAll('[data-open-floor]').forEach((btn) => {
+        btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
+      });
+
       root.querySelectorAll('[data-daily-floor]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
           toggleDailyClean(state, btn.dataset.dailyFloor, new Date());
+          touchFloorInProgress(state, btn.dataset.dailyFloor, activeRun, new Date());
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
@@ -1760,9 +2433,24 @@ export function renderCleaningScreen({ state, now, commit, rerender }) {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
           toggleWeeklyClean(state, btn.dataset.weeklyFloor, new Date());
+          touchFloorInProgress(state, btn.dataset.weeklyFloor, activeRun, new Date());
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
+        });
+      });
+
+      root.querySelectorAll('[data-start-timer]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const [locId, machId, taskId] = btn.dataset.startTimer.split('::');
+          const timer = startMachineTaskTimer(state, locId, machId, taskId, activeRun, new Date());
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+          if (timer) {
+            showToast(`Timer started • Ready at ${timer.readyTimeLabel}`);
+          }
         });
       });
 
@@ -1770,7 +2458,8 @@ export function renderCleaningScreen({ state, now, commit, rerender }) {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
           const [locId, machId, taskId] = btn.dataset.machineTask.split('::');
-          toggleMachineTask(state, locId, machId, taskId, new Date());
+          toggleMachineTask(state, locId, machId, taskId, new Date(), activeRun);
+          touchFloorInProgress(state, locId, activeRun, new Date());
           await commit();
           rerender();
           window.scrollTo(0, scrollY);

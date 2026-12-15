@@ -35,6 +35,29 @@ export function showToast(message, durationMs = 2400) {
   }, durationMs);
 }
 
+export function showToastWithAction(message, actionLabel, onAction, durationMs = 4500) {
+  const region = document.getElementById('toast-region');
+  if (!region) return;
+  region.innerHTML = `
+    <div class="toast" role="status">
+      <span>${escapeHtml(message)}</span>
+      <button type="button" class="toast-action-btn" id="toast-action-btn">${escapeHtml(actionLabel)}</button>
+    </div>
+  `;
+  const btn = region.querySelector('#toast-action-btn');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      region.innerHTML = '';
+      if (toastTimer) clearTimeout(toastTimer);
+      onAction();
+    });
+  }
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    region.innerHTML = '';
+  }, durationMs);
+}
+
 export function openModal({ title, bodyHtml, onMount }) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};

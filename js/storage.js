@@ -313,7 +313,43 @@ function upgradeFromV2ToV3(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v3.
+ * Upgrades v3 data to v4:
+ * - Maps legacy bring timings ('midday', 'last_run') to 'finishing' (12:00 PM run).
+ * - Adds per-floor daily run tracking (`floorRuns`) and 2-run / timer fields on machine tasks.
+ */
+function upgradeFromV3ToV4(input) {
+  if (Array.isArray(input.items)) {
+    for (const it of input.items) {
+      if (it.bringTiming === 'midday' || it.bringTiming === 'last_run') {
+        it.bringTiming = 'finishing';
+      }
+    }
+  }
+  if (!input.floorRuns || typeof input.floorRuns !== 'object') {
+    input.floorRuns = {};
+  }
+  if (Array.isArray(input.locations)) {
+    for (const loc of input.locations) {
+      for (const m of loc.machines || []) {
+        for (const t of m.tasks || []) {
+          if (t.schedule === 'twice_daily' && t.lastDoneAt && t.lastDoneDate) {
+            const dt = new Date(t.lastDoneAt);
+            const mins = Number.isFinite(dt.getTime()) ? dt.getHours() * 60 + dt.getMinutes() : 0;
+            if (mins < 11 * 60 + 30) {
+              t.lastDoneMorningDate = t.lastDoneMorningDate || t.lastDoneDate;
+            } else {
+              t.lastDoneFinishingDate = t.lastDoneFinishingDate || t.lastDoneDate;
+            }
+          }
+        }
+      }
+    }
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v4.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -328,6 +364,9 @@ export function migrateData(raw) {
   }
   if (version < 3) {
     input = upgradeFromV2ToV3(input);
+  }
+  if (version < 4) {
+    input = upgradeFromV3ToV4(input);
   }
 
   const base = createInitialData();
@@ -376,7 +415,11 @@ export function migrateData(raw) {
             allowHalfSteps: trackMode === 'count' && Boolean(it.allowHalfSteps),
             tracksExpiration: Boolean(it.tracksExpiration),
             requiresMachine: Boolean(it.requiresMachine),
-            bringTiming: VALID_TIMINGS.has(it.bringTiming) ? it.bringTiming : 'midday',
+            bringTiming: VALID_TIMINGS.has(it.bringTiming)
+              ? it.bringTiming
+              : it.bringTiming === 'midday' || it.bringTiming === 'last_run'
+              ? 'finishing'
+              : 'finishing',
             defaultTarget: Number.isFinite(Number(it.defaultTarget))
               ? Math.max(0, Number(it.defaultTarget))
               : trackMode === 'level'
@@ -439,12 +482,21 @@ export function migrateData(raw) {
                               Number(t.minutes) > 0
                                 ? Math.floor(Number(t.minutes))
                                 : null,
+                            startedAt: typeof t.startedAt === 'string' ? t.startedAt : null,
                             lastDoneAt: typeof t.lastDoneAt === 'string' ? t.lastDoneAt : null,
                             lastDoneDate: typeof t.lastDoneDate === 'string' ? t.lastDoneDate : null,
                             lastDoneWeekKey: typeof t.lastDoneWeekKey === 'string' ? t.lastDoneWeekKey : null,
+                            lastDoneMorningDate:
+                              typeof t.lastDoneMorningDate === 'string' ? t.lastDoneMorningDate : null,
+                            lastDoneFinishingDate:
+                              typeof t.lastDoneFinishingDate === 'string' ? t.lastDoneFinishingDate : null,
                             prevDoneAt: typeof t.prevDoneAt === 'string' ? t.prevDoneAt : null,
                             prevDoneDate: typeof t.prevDoneDate === 'string' ? t.prevDoneDate : null,
                             prevDoneWeekKey: typeof t.prevDoneWeekKey === 'string' ? t.prevDoneWeekKey : null,
+                            prevDoneMorningDate:
+                              typeof t.prevDoneMorningDate === 'string' ? t.prevDoneMorningDate : null,
+                            prevDoneFinishingDate:
+                              typeof t.prevDoneFinishingDate === 'string' ? t.prevDoneFinishingDate : null,
                           }))
                       : [],
                   })
@@ -556,6 +608,24 @@ export function migrateData(raw) {
         }))
     : [];
 
+  const floorRuns = {};
+  if (input.floorRuns && typeof input.floorRuns === 'object') {
+    for (const [locId, runs] of Object.entries(input.floorRuns)) {
+      if (!runs || typeof runs !== 'object') continue;
+      floorRuns[locId] = {};
+      for (const rId of ['morning', 'finishing']) {
+        const r = runs[rId];
+        if (r && typeof r === 'object') {
+          floorRuns[locId][rId] = {
+            date: typeof r.date === 'string' ? r.date : '',
+            status: r.status === 'done' || r.status === 'in_progress' ? r.status : 'not_started',
+            updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : null,
+          };
+        }
+      }
+    }
+  }
+
   return {
     dataVersion: DATA_VERSION,
     createdAt: typeof input.createdAt === 'string' ? input.createdAt : base.createdAt,
@@ -569,6 +639,7 @@ export function migrateData(raw) {
     categories,
     items,
     locations,
+    floorRuns,
     cleaning,
     bringPickedUp,
     contacts,

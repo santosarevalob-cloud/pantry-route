@@ -7,10 +7,14 @@ import { DATA_VERSION } from './version.js';
  * Storage Room (`kind: 'storage'`) fits cleanly into the same data structure.
  */
 
+export const RUN_TYPES = [
+  { id: 'morning', label: 'Morning (6:30 AM)', shortLabel: 'Morning' },
+  { id: 'finishing', label: 'Finishing (12:00 PM)', shortLabel: 'Finishing' },
+];
+
 export const BRING_TIMINGS = [
-  { id: 'morning', label: 'Morning' },
-  { id: 'midday', label: 'Midday' },
-  { id: 'last_run', label: 'Last run' },
+  { id: 'morning', label: 'Morning (6:30 AM)' },
+  { id: 'finishing', label: 'Finishing (12:00 PM)' },
   { id: 'friday_reserve', label: 'Friday reserve refill' },
 ];
 
@@ -185,7 +189,7 @@ export function createSeedItems() {
       isExample: false,
     },
 
-    // Powders (Midday)
+    // Powders (Finishing)
     {
       id: 'item-powdered-milk',
       name: 'Milk Powder',
@@ -195,7 +199,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -209,7 +213,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -223,13 +227,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
     },
 
-    // Espresso beans (Midday)
+    // Espresso beans (Finishing)
     {
       id: 'item-illy-regular',
       name: 'Illy Regular',
@@ -239,7 +243,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -253,7 +257,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -267,7 +271,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -281,13 +285,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
     },
 
-    // Ground coffee (Midday)
+    // Ground coffee (Finishing)
     {
       id: 'item-seattles-best-decaf',
       name: "Seattle's Best Decaf",
@@ -297,13 +301,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
     },
 
-    // Pods (Midday, Level)
+    // Pods (Finishing, Level)
     {
       id: 'item-nespresso-pods',
       name: 'Nespresso Pods',
@@ -313,7 +317,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
@@ -327,13 +331,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
     },
 
-    // Sugar (Last run)
+    // Sugar (Finishing)
     {
       id: 'item-white-sugar',
       name: 'White Sugar',
@@ -343,7 +347,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -357,7 +361,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -371,13 +375,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
     },
 
-    // Supplies (Last run)
+    // Supplies (Finishing)
     {
       id: 'item-stirrers',
       name: 'Stirrers',
@@ -387,7 +391,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -401,7 +405,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -415,7 +419,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -429,13 +433,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'last_run',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
     },
 
-    // Tableware (Midday, Level)
+    // Tableware (Finishing, Level)
     {
       id: 'item-plates',
       name: 'Plates',
@@ -445,7 +449,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
@@ -459,7 +463,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
@@ -473,7 +477,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
@@ -487,7 +491,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
@@ -501,13 +505,13 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: false,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
     },
 
-    // Water (Midday)
+    // Water (Finishing)
     {
       id: 'item-co2-tank',
       name: 'CO2 Tank',
@@ -517,7 +521,7 @@ export function createSeedItems() {
       allowHalfSteps: false,
       tracksExpiration: false,
       requiresMachine: true,
-      bringTiming: 'midday',
+      bringTiming: 'finishing',
       defaultTarget: 2,
       defaultLowAt: 1,
       isExample: false,
@@ -551,12 +555,17 @@ export function createMachine({
       schedule: t.schedule || 'daily',
       weeklyDay: Number.isFinite(Number(t.weeklyDay)) ? Number(t.weeklyDay) : 5,
       minutes: Number.isFinite(Number(t.minutes)) && Number(t.minutes) > 0 ? Math.floor(Number(t.minutes)) : null,
+      startedAt: t.startedAt || null,
       lastDoneAt: t.lastDoneAt || null,
       lastDoneDate: t.lastDoneDate || null,
       lastDoneWeekKey: t.lastDoneWeekKey || null,
+      lastDoneMorningDate: t.lastDoneMorningDate || null,
+      lastDoneFinishingDate: t.lastDoneFinishingDate || null,
       prevDoneAt: t.prevDoneAt || null,
       prevDoneDate: t.prevDoneDate || null,
       prevDoneWeekKey: t.prevDoneWeekKey || null,
+      prevDoneMorningDate: t.prevDoneMorningDate || null,
+      prevDoneFinishingDate: t.prevDoneFinishingDate || null,
     })),
   };
 }
@@ -873,6 +882,7 @@ export function createInitialData(now = new Date()) {
     categories: createSeedCategories(),
     items: createSeedItems(),
     locations: createSeedLocations(),
+    floorRuns: {},
     cleaning: {},
     bringPickedUp: {},
     contacts: [],

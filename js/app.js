@@ -1,5 +1,5 @@
-import { getLocalDateString } from './dates.js';
-import { computeAlerts, computeBringList } from './logic.js';
+import { getDefaultRunId, getLocalDateString } from './dates.js';
+import { computeAlerts, computeBringList, getFloorRunningTimers } from './logic.js';
 import {
   renderAlertsScreen,
   renderBringScreen,
@@ -28,8 +28,15 @@ import { escapeHtml, ICONS, showToast } from './ui-helpers.js';
 let appState = null;
 let safetyCopy = null;
 let currentRoute = 'home';
+let activeRun = getDefaultRunId(new Date());
 let lastRenderedDateStr = getLocalDateString(new Date());
 let swRegistration = null;
+
+function setActiveRun(runId) {
+  if (runId !== 'morning' && runId !== 'finishing') return;
+  activeRun = runId;
+  renderApp();
+}
 
 const runtimeStatus = {
   swSupported: typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
@@ -168,11 +175,17 @@ function renderBottomNav(now) {
 function renderApp() {
   if (!appState) return;
   const now = new Date();
-  lastRenderedDateStr = getLocalDateString(now);
+  const todayStr = getLocalDateString(now);
+  if (todayStr !== lastRenderedDateStr) {
+    activeRun = getDefaultRunId(now);
+  }
+  lastRenderedDateStr = todayStr;
 
   const context = {
     state: appState,
     now,
+    activeRun,
+    setActiveRun,
     navigate,
     commit: commitState,
     replaceState,
@@ -316,8 +329,14 @@ async function init() {
   });
 
   setInterval(() => {
-    const nowDateStr = getLocalDateString(new Date());
-    if (nowDateStr !== lastRenderedDateStr) {
+    const now = new Date();
+    const nowDateStr = getLocalDateString(now);
+    const activeTag = document.activeElement?.tagName;
+    const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+    const hasRunningTimers = Boolean(
+      appState?.locations?.some((loc) => loc.active && getFloorRunningTimers(loc, now).length > 0)
+    );
+    if (nowDateStr !== lastRenderedDateStr || (hasRunningTimers && !isTyping)) {
       renderApp();
     }
   }, 30000);

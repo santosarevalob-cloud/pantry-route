@@ -212,20 +212,78 @@ export function isTwiceDailyTaskDone(taskEntry, now = new Date()) {
 }
 
 /**
- * Checks whether a repeating machine task is currently done according to its schedule.
- * @param {{ schedule?: string, lastDoneDate?: string | null, lastDoneAt?: string | null, lastDoneWeekKey?: string | null }} task
+ * Returns the natural default daily run based on local phone time:
+ * - Before 11:30 AM -> 'morning' (6:30 AM run)
+ * - 11:30 AM or later -> 'finishing' (12:00 PM run)
  * @param {Date} [now]
+ * @returns {'morning' | 'finishing'}
+ */
+export function getDefaultRunId(now = new Date()) {
+  const mins = now.getHours() * 60 + now.getMinutes();
+  return mins < 11 * 60 + 30 ? 'morning' : 'finishing';
+}
+
+/**
+ * Checks whether a twice-daily machine task is done.
+ * When `runId` ('morning' or 'finishing') is provided, checks if it was done for that run today.
+ * Otherwise checks if it was done within the last 12 hours.
+ * @param {{ schedule?: string, lastDoneDate?: string | null, lastDoneAt?: string | null, lastDoneWeekKey?: string | null, lastDoneMorningDate?: string | null, lastDoneFinishingDate?: string | null }} task
+ * @param {Date} [now]
+ * @param {'morning' | 'finishing' | null} [runId]
  * @returns {boolean}
  */
-export function isMachineTaskDone(task, now = new Date()) {
+export function isMachineTaskDone(task, now = new Date(), runId = null) {
   if (!task) return false;
+  const todayStr = getLocalDateString(now);
+
   if (task.schedule === 'twice_daily') {
+    if (runId === 'morning') {
+      return task.lastDoneMorningDate === todayStr;
+    }
+    if (runId === 'finishing') {
+      return task.lastDoneFinishingDate === todayStr;
+    }
     return isTwiceDailyTaskDone(task, now);
   }
   if (task.schedule === 'weekly') {
     return Boolean(task.lastDoneWeekKey && task.lastDoneWeekKey === getLocalWeekKey(now));
   }
-  return Boolean(task.lastDoneDate && task.lastDoneDate === getLocalDateString(now));
+  return Boolean(task.lastDoneDate && task.lastDoneDate === todayStr);
+}
+
+/**
+ * Computes timer status for a running machine cleaning task (e.g. 30-min clean).
+ * Returns null if no timer is currently active.
+ */
+export function getMachineTaskTimerStatus(task, now = new Date()) {
+  if (!task || !task.startedAt || !task.minutes) return null;
+  const startMs = new Date(task.startedAt).getTime();
+  if (!Number.isFinite(startMs)) return null;
+  if (task.lastDoneAt && new Date(task.lastDoneAt).getTime() >= startMs) return null;
+
+  const totalMs = Math.max(1, Number(task.minutes)) * 60 * 1000;
+  const readyAt = new Date(startMs + totalMs);
+  const remainingMs = readyAt.getTime() - now.getTime();
+  const remainingMinutes = Math.max(0, Math.ceil(remainingMs / 60000));
+
+  let readyTimeLabel = '';
+  try {
+    readyTimeLabel = new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(readyAt);
+  } catch {
+    readyTimeLabel = readyAt.toTimeString().slice(0, 5);
+  }
+
+  return {
+    startedAt: task.startedAt,
+    readyAtIso: readyAt.toISOString(),
+    readyTimeLabel,
+    remainingMs,
+    remainingMinutes,
+    isReady: remainingMs <= 0,
+  };
 }
 
 /**

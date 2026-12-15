@@ -940,7 +940,7 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
 
   const openItemModal = (existing = null, defaultCatId = null) => {
     const catId = existing?.categoryId || defaultCatId || state.categories[0]?.id || '';
-    const timing = existing?.bringTiming || 'midday';
+    const timing = existing?.bringTiming || 'finishing';
     const currentTrackStyle =
       existing?.trackMode === 'level'
         ? 'level'
@@ -1115,7 +1115,7 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
   const itemsByCatHtml = state.categories
     .map((cat) => {
       const catItems = state.items.filter((it) => it.categoryId === cat.id);
-      const timingLabel = (t) => BRING_TIMINGS.find((x) => x.id === t)?.label || 'Midday';
+      const timingLabel = (t) => BRING_TIMINGS.find((x) => x.id === t)?.label || 'Finishing (12:00 PM)';
 
       const itemCards = catItems.length
         ? catItems
