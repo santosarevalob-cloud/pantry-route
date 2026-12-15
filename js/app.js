@@ -1,5 +1,10 @@
-import { getDefaultRunId, getLocalDateString } from './dates.js';
-import { computeAlerts, computeBringList, getFloorRunningTimers } from './logic.js';
+import { getDefaultRunId, getLocalDateString, getWorkdayDateString } from './dates.js';
+import {
+  computeAlerts,
+  computeBringList,
+  getFloorRunningTimers,
+  syncWorkdayRollover,
+} from './logic.js';
 import {
   renderAlertsScreen,
   renderBringScreen,
@@ -30,6 +35,7 @@ let safetyCopy = null;
 let currentRoute = 'home';
 let activeRun = getDefaultRunId(new Date());
 let lastRenderedDateStr = getLocalDateString(new Date());
+let lastRenderedWorkdayStr = getWorkdayDateString(new Date());
 let swRegistration = null;
 
 function setActiveRun(runId) {
@@ -176,10 +182,15 @@ function renderApp() {
   if (!appState) return;
   const now = new Date();
   const todayStr = getLocalDateString(now);
-  if (todayStr !== lastRenderedDateStr) {
+  const workdayStr = getWorkdayDateString(now);
+  if (syncWorkdayRollover(appState, now)) {
+    saveAppState(appState).catch(() => {});
+  }
+  if (todayStr !== lastRenderedDateStr || workdayStr !== lastRenderedWorkdayStr) {
     activeRun = getDefaultRunId(now);
   }
   lastRenderedDateStr = todayStr;
+  lastRenderedWorkdayStr = workdayStr;
 
   const context = {
     state: appState,
@@ -331,12 +342,17 @@ async function init() {
   setInterval(() => {
     const now = new Date();
     const nowDateStr = getLocalDateString(now);
+    const nowWorkdayStr = getWorkdayDateString(now);
     const activeTag = document.activeElement?.tagName;
     const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
     const hasRunningTimers = Boolean(
       appState?.locations?.some((loc) => loc.active && getFloorRunningTimers(loc, now).length > 0)
     );
-    if (nowDateStr !== lastRenderedDateStr || (hasRunningTimers && !isTyping)) {
+    if (
+      nowDateStr !== lastRenderedDateStr ||
+      nowWorkdayStr !== lastRenderedWorkdayStr ||
+      (hasRunningTimers && !isTyping)
+    ) {
       renderApp();
     }
   }, 30000);

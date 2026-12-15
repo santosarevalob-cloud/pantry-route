@@ -1,5 +1,5 @@
 import { APP_VERSION, DATA_VERSION } from './version.js';
-import { getLocalDateString } from './dates.js';
+import { getLocalDateString, getWorkdayDateString } from './dates.js';
 import {
   BRING_TIMINGS,
   DEFAULT_LEVEL_LOW,
@@ -349,7 +349,19 @@ function upgradeFromV3ToV4(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v4.
+ * Upgrades v4 data to v5:
+ * - Tracks `lastWorkdayDate` (rolls at 3:00 PM local time for next-day prep).
+ * - Adds `alertSnoozedWorkday` on floor inventory entries so half-full milks can skip until next day.
+ */
+function upgradeFromV4ToV5(input) {
+  if (typeof input.lastWorkdayDate !== 'string') {
+    input.lastWorkdayDate = getWorkdayDateString(new Date());
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v5.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -367,6 +379,9 @@ export function migrateData(raw) {
   }
   if (version < 4) {
     input = upgradeFromV3ToV4(input);
+  }
+  if (version < 5) {
+    input = upgradeFromV4ToV5(input);
   }
 
   const base = createInitialData();
@@ -557,6 +572,10 @@ export function migrateData(raw) {
                   Number.isFinite(Number(entry.alwaysBringQty)) && Number(entry.alwaysBringQty) > 0
                     ? Number(entry.alwaysBringQty)
                     : 1,
+                alertSnoozedWorkday:
+                  typeof entry.alertSnoozedWorkday === 'string' && entry.alertSnoozedWorkday
+                    ? entry.alertSnoozedWorkday
+                    : null,
               };
             }
           }
@@ -640,6 +659,10 @@ export function migrateData(raw) {
     items,
     locations,
     floorRuns,
+    lastWorkdayDate:
+      typeof input.lastWorkdayDate === 'string' && input.lastWorkdayDate
+        ? input.lastWorkdayDate
+        : getWorkdayDateString(new Date()),
     cleaning,
     bringPickedUp,
     contacts,

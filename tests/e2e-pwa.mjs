@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v21'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v22'
 );
 
 const MIME_TYPES = {
@@ -274,21 +274,17 @@ async function runTests() {
       'Service worker did not activate'
     );
 
-    // Verify 6 bottom tabs fit + run switcher & start walk hero
+    // Verify clean Home focuses on Walk (no Bring List / Active Floors tile grid on Home)
     const tabCount = await cdp.eval(`document.querySelectorAll('.nav-btn').length`);
     assert.equal(tabCount, 6, 'Expected 6 bottom tabs (Home, Floors, Bring, Alerts, Cleaning, More)');
     await waitFor(() => cdp.eval(`document.querySelector('#btn-home-start-route')?.textContent?.includes('Floor 27')`));
-
-    // Switch between Morning and Finishing runs on Home
-    await cdp.eval(`document.querySelector('[data-select-run="finishing"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-select-run="finishing"]')?.classList.contains('is-active')`));
-    await cdp.eval(`document.querySelector('[data-select-run="morning"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-select-run="morning"]')?.classList.contains('is-active')`));
+    const hasHomeTileGrid = await cdp.eval(`document.querySelector('.home-grid') !== null`);
+    assert.equal(hasHomeTileGrid, false, 'Expected Home tiles (Bring List / Active Floors) to be removed');
 
     await checkLayoutNoClipping(cdp, 'Home 375x667 Light');
     await saveScreenshot(cdp, '01-home-375-light.png');
 
-    // Start Walk -> jumps to Floor 27
+    // Start Walk -> jumps to Floor 27 (Clean View + Milk Picture Grid)
     await cdp.eval(`document.querySelector('#btn-home-start-route').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27'`));
 
@@ -313,29 +309,27 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floors 375x667 Light');
     await saveScreenshot(cdp, '02-floors-375-light.png');
 
-    // Jump back to Floor 27, count Whole Milk & Nespresso Pods, and add inline date
+    // Jump back to Floor 27, tap Whole Milk picture -> Milk Menu -> set 0.5, add date, test Skip Alert, then check Supplies
     await cdp.eval(`document.querySelector('[data-open-floor="loc-27"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27'`));
 
-    await cdp.eval(`document.querySelector('#btn-mark-floor-checked').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent?.includes('Today,')`));
+    // Open Whole Milk Picture Menu
+    await cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-plus') !== null`));
+    await cdp.eval(`document.querySelector('#mm-plus').click()`); // +0.5 -> 0.5 (Low)
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-input')?.value === '0.5'`));
 
-    // Milk half step on Whole (+ -> 0.5)
-    await cdp.eval(`document.querySelector('[data-item-id="item-whole-milk"][data-active-step="1"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]')?.value === '0.5'`));
+    // Verify Skip Alert til Tomorrow appears on half-full milk, test it & bring back cleanly for Bring/Alerts test
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-skip-alert') !== null`));
+    await cdp.eval(`document.querySelector('#mm-skip-alert').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-unskip-alert') !== null`));
 
-    // Level tracking on Nespresso Pods: Empty (OUT) -> 1/4 (LOW)
-    await cdp.eval(`document.querySelector('[data-item-id="item-nespresso-pods"][data-active-level="0"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-status-pill="item-nespresso-pods"]')?.textContent?.includes('OUT')`));
-    await cdp.eval(`document.querySelector('[data-item-id="item-nespresso-pods"][data-active-level="0.25"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-status-pill="item-nespresso-pods"]')?.textContent?.includes('LOW')`));
-
-    // Add expiration date directly inside Whole milk card with fullness 1/2
-    await cdp.eval(`document.querySelector('[data-add-exp="item-whole-milk"]').click()`);
+    // Add expiration date inside Whole milk menu -> opens add date modal
+    await cdp.eval(`document.querySelector('#mm-add-date').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
     await cdp.eval(`(() => {
       const d = new Date();
-      d.setDate(d.getDate() + 2); // 2 days from now -> Expiring soon under 3-day default!
+      d.setDate(d.getDate() + 2);
       const y = d.getFullYear();
       const m = String(d.getMonth() + 1).padStart(2, '0');
       const day = String(d.getDate()).padStart(2, '0');
@@ -344,31 +338,36 @@ async function runTests() {
       document.querySelector('[data-full-pick="1/2"]').click();
       document.querySelector('#milk-date-form button[type="submit"]').click();
     })()`);
-    await waitFor(() => cdp.eval(`document.querySelector('.milk-date-row.is-soon')?.textContent?.includes('1/2')`));
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-exp')?.textContent?.includes('2d')`));
 
-    // Verify Floor Filter chips work smoothly
-    await cdp.eval(`document.querySelector('[data-floor-filter="milk"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelectorAll('.item-card').length === 6`));
-    await cdp.eval(`document.querySelector('[data-floor-filter="all"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelectorAll('.item-card').length > 6`));
+    // Level tracking via compact Nespresso Pods Supply row -> popup menu
+    await cdp.eval(`document.querySelector('[data-open-supply="item-nespresso-pods"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-active-level="0.25"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-active-level="0.25"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#sm-done') !== null`));
+    await cdp.eval(`document.querySelector('#sm-done').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-nespresso-pods"]')?.textContent?.includes('1/4 Low')`));
 
     await checkLayoutNoClipping(cdp, 'Floor 27 375x667 Light');
-    await cdp.eval(`document.querySelector('[data-item-card="item-whole-milk"]')?.scrollIntoView({ block: 'center' })`);
-    await new Promise((r) => setTimeout(r, 150));
     await saveScreenshot(cdp, '03-floor27-375-light.png');
 
-    // Bring List: test Delivered ✓ + Undo, then Cleaning & Settings (Version 2.1.0)
+    // Alerts tab shows Whole under "Skipped Until Tomorrow" and allows restoring
+    await cdp.eval(`document.querySelector('[data-tab="alerts"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-unsnooze-alert="loc-27::item-whole-milk"]') !== null`));
+    await checkLayoutNoClipping(cdp, 'Alerts 375x667 Light');
+    await saveScreenshot(cdp, '04-alerts-375-light.png');
+
+    // Bring List: test Delivered ✓ + Undo, then Cleaning & Settings (Version 2.2.0)
     await cdp.eval(`document.querySelector('[data-tab="bring"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Bring List'`));
     const bringText = await cdp.eval(`document.body.textContent`);
     assert.equal(bringText.includes('Morning (6:30 AM)'), true, 'Expected Morning (6:30 AM) group on Bring List');
     assert.equal(bringText.includes('Finishing (12:00 PM)'), true, 'Expected Finishing (12:00 PM) group on Bring List');
     await checkLayoutNoClipping(cdp, 'Bring 375x667 Light');
-    await saveScreenshot(cdp, '04-bring-375-light.png');
 
     await cdp.eval(`document.querySelector('[data-deliver-line^="loc-27::item-whole-milk::"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('.toast-action-btn') !== null`));
-    await cdp.eval(`document.querySelector('.toast-action-btn').click()`); // Undo returns Whole Milk to Bring List
+    await cdp.eval(`document.querySelector('.toast-action-btn').click()`); // Undo returns Whole Milk to 0.5
     await waitFor(() => cdp.eval(`document.querySelector('[data-deliver-line^="loc-27::item-whole-milk::"]') !== null`));
 
     await cdp.eval(`document.querySelector('[data-tab="cleaning"]').click()`);
@@ -376,12 +375,11 @@ async function runTests() {
     const has30Min = await cdp.eval(`document.body.innerText.includes('30 min')`);
     assert.equal(has30Min, true, 'Expected 30 min cleaning task on Cleaning screen');
     await checkLayoutNoClipping(cdp, 'Cleaning 375x667 Light');
-    await saveScreenshot(cdp, '05-cleaning-375-light.png');
 
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.1.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.2.0'`));
 
     // Backup -> Mutate -> Restore test
     await cdp.eval(`document.querySelector('#btn-backup-now').click()`);
@@ -391,15 +389,14 @@ async function runTests() {
       return match ? path.join(downloadDir, match) : null;
     }, 8000, 'Backup file was not downloaded');
 
-    // Clear Floor 27 Whole count via floor view, then restore backup
+    // Mutate Floor 27 Whole count via Milk Menu, then restore backup
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]') !== null`));
-    await cdp.eval(`(() => {
-      const inp = document.querySelector('[data-active-input="item-whole-milk"]');
-      inp.value = '9';
-      inp.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]')?.value === '9'`));
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-full') !== null`));
+    await cdp.eval(`document.querySelector('#mm-full').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-input')?.value === '1'`));
+    await cdp.eval(`document.querySelector('#mm-done').click()`);
 
     await cdp.eval(`window.location.hash = 'settings'`);
     await waitFor(() => cdp.eval(`document.querySelector('#restore-file-input') !== null`));
@@ -413,9 +410,9 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#confirm-yes').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#btn-undo-restore') !== null`));
 
-    // Verify restored value came back (0.5, not 9)
+    // Verify restored value came back (0.5 badge on Whole Milk tile, not Full)
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]')?.value === '0.5'`));
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
 
     // Close and reopen Chrome -> verify survival + test Large iPhone Pro Max (430x932) Dark Mode
     await browser.shutdown();
@@ -428,20 +425,20 @@ async function runTests() {
 
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Pantry Route'`));
     await checkLayoutNoClipping(cdp, 'Home 430x932 Dark');
-    await saveScreenshot(cdp, '06-home-430-dark.png');
+    await saveScreenshot(cdp, '05-home-430-dark.png');
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]')?.value === '0.5'`));
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
-    await saveScreenshot(cdp, '07-floor27-430-dark.png');
+    await saveScreenshot(cdp, '06-floor27-430-dark.png');
 
-    // Update test (2.1.0 -> 2.1.1) preserves saved data
+    // Update test (2.2.0 -> 2.2.1) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.1.0';", "const APP_VERSION = '2.1.1';");
+    swText = swText.replace("const APP_VERSION = '2.2.0';", "const APP_VERSION = '2.2.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.1.0';", "export const APP_VERSION = '2.1.1';");
+    verText = verText.replace("export const APP_VERSION = '2.2.0';", "export const APP_VERSION = '2.2.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -449,14 +446,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.1.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.2.1'`),
       12000,
-      'App did not update to Version 2.1.1'
+      'App did not update to Version 2.2.1'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-input="item-whole-milk"]')?.value === '0.5'`));
-    console.log('All v2.1.0 E2E checks passed (375px Light, 430px Dark, Floor walk, 30m timer, Uncounted warning, Bring Delivered+Undo, Backup/Restore, Close/Reopen, Update 2.1.0 -> 2.1.1)!');
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
+    console.log('All v2.2.0 E2E checks passed (375px Light, 430px Dark, Clean Home, Milk Pictures + Menu, Half-Full Snooze, 3 PM reset, Backup/Restore, Close/Reopen, Update 2.2.0 -> 2.2.1)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

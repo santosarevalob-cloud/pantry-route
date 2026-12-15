@@ -1,3 +1,4 @@
+import { getWorkdayDateString } from './dates.js';
 import { DATA_VERSION } from './version.js';
 
 /**
@@ -609,6 +610,7 @@ function makeAlwaysBringNioInventory() {
       reserveLowAt: DEFAULT_LOW_LEVEL,
       alwaysBring: true,
       alwaysBringQty: 1,
+      alertSnoozedWorkday: null,
     };
   }
   return inv;
@@ -883,6 +885,7 @@ export function createInitialData(now = new Date()) {
     items: createSeedItems(),
     locations: createSeedLocations(),
     floorRuns: {},
+    lastWorkdayDate: getWorkdayDateString(now),
     cleaning: {},
     bringPickedUp: {},
     contacts: [],

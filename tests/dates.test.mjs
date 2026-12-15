@@ -10,6 +10,9 @@ import {
   getLocalDateString,
   getLocalWeekKey,
   getMachineTaskTimerStatus,
+  getWorkdayDateString,
+  getWorkdayWeekKey,
+  isAfterWorkdayReset,
   isDailyCleanDone,
   isFriday,
   isMachineTaskDone,
@@ -66,47 +69,50 @@ test('expiration math stays exact across Daylight Saving Time and year rollover'
   assert.equal(daysBetweenLocalDates('2026-12-30', '2027-01-02'), 3);
 });
 
-test('daily cleaning resets cleanly at local midnight', () => {
+test('daily cleaning resets cleanly at 3:00 PM ready for next workday', () => {
   const day1Morning = localTime(2026, 12, 15, 9, 15, 0);
-  const day1Night = localTime(2026, 12, 15, 23, 59, 59);
-  const day2Midnight = localTime(2026, 12, 16, 0, 0, 0);
+  const beforeReset = localTime(2026, 12, 15, 14, 59, 59);
+  const atThreePm = localTime(2026, 12, 15, 15, 0, 0);
 
   const entry = {
-    lastDailyDate: getLocalDateString(day1Morning),
+    lastDailyDate: getWorkdayDateString(day1Morning),
     lastDailyAt: day1Morning.toISOString(),
   };
 
   assert.equal(isDailyCleanDone(entry, day1Morning), true);
-  assert.equal(isDailyCleanDone(entry, day1Night), true);
-  assert.equal(isDailyCleanDone(entry, day2Midnight), false);
+  assert.equal(isDailyCleanDone(entry, beforeReset), true);
+  assert.equal(isDailyCleanDone(entry, atThreePm), false);
 });
 
-test('twice-daily machine task resets every 12 hours', () => {
+test('twice-daily machine task resets after 12h or at 3:00 PM workday reset', () => {
   const morningRinse = localTime(2026, 12, 15, 8, 0, 0);
   const task = {
     schedule: 'twice_daily',
     lastDoneAt: morningRinse.toISOString(),
-    lastDoneDate: getLocalDateString(morningRinse),
+    lastDoneDate: getWorkdayDateString(morningRinse),
   };
 
-  // Still done at 7:59 PM (11h59m later)
-  assert.equal(isTwiceDailyTaskDone(task, localTime(2026, 12, 15, 19, 59, 0)), true);
-  assert.equal(isMachineTaskDone(task, localTime(2026, 12, 15, 19, 59, 0)), true);
+  // Still done at 2:59 PM (same workday & < 12h)
+  assert.equal(isTwiceDailyTaskDone(task, localTime(2026, 12, 15, 14, 59, 0)), true);
+  assert.equal(isMachineTaskDone(task, localTime(2026, 12, 15, 14, 59, 0)), true);
 
-  // Resets right at 8:00 PM (12 hours later)
-  assert.equal(isTwiceDailyTaskDone(task, localTime(2026, 12, 15, 20, 0, 0)), false);
-  assert.equal(isMachineTaskDone(task, localTime(2026, 12, 15, 20, 0, 0)), false);
+  // Resets at 3:00 PM for next day prep
+  assert.equal(isMachineTaskDone(task, localTime(2026, 12, 15, 15, 0, 0)), false);
 });
 
 test('Friday weekly cleaning, Friday machine task, and Friday reserve refill visibility', () => {
   const tue = localTime(2026, 12, 15, 8, 0, 0);
+  const thuBefore3 = localTime(2026, 12, 17, 14, 0, 0);
+  const thuAfter3 = localTime(2026, 12, 17, 15, 5, 0);
   const fri = localTime(2026, 12, 18, 9, 0, 0);
-  const sunNight = localTime(2026, 12, 20, 23, 59, 59);
-  const nextMonMidnight = localTime(2026, 12, 21, 0, 0, 0);
+  const sunBefore3 = localTime(2026, 12, 20, 14, 59, 0);
+  const sunAfter3 = localTime(2026, 12, 20, 15, 0, 0);
 
   assert.equal(isFriday(fri), true);
   assert.equal(isFriday(tue), false);
   assert.equal(shouldShowWeeklyClean(tue, false), false);
+  assert.equal(shouldShowWeeklyClean(thuBefore3, false), false);
+  assert.equal(shouldShowWeeklyClean(thuAfter3, false), true); // Prepping Friday after 3 PM!
   assert.equal(shouldShowWeeklyClean(fri, false), true);
   assert.equal(shouldShowWeeklyClean(tue, true), true);
 
@@ -117,7 +123,7 @@ test('Friday weekly cleaning, Friday machine task, and Friday reserve refill vis
   const fridayBrewerTask = {
     schedule: 'weekly',
     weeklyDay: 5,
-    lastDoneWeekKey: getLocalWeekKey(fri),
+    lastDoneWeekKey: getWorkdayWeekKey(fri),
     lastDoneAt: fri.toISOString(),
   };
 
@@ -126,16 +132,16 @@ test('Friday weekly cleaning, Friday machine task, and Friday reserve refill vis
   assert.equal(shouldShowMachineTask(fridayBrewerTask, tue, true), true);
 
   assert.equal(isMachineTaskDone(fridayBrewerTask, fri), true);
-  assert.equal(isMachineTaskDone(fridayBrewerTask, sunNight), true);
-  assert.equal(isMachineTaskDone(fridayBrewerTask, nextMonMidnight), false);
+  assert.equal(isMachineTaskDone(fridayBrewerTask, sunBefore3), true);
+  assert.equal(isMachineTaskDone(fridayBrewerTask, sunAfter3), false);
 
   const weeklyEntry = {
-    lastWeeklyWeekKey: getLocalWeekKey(fri),
+    lastWeeklyWeekKey: getWorkdayWeekKey(fri),
     lastWeeklyAt: fri.toISOString(),
   };
   assert.equal(isWeeklyCleanDone(weeklyEntry, fri), true);
-  assert.equal(isWeeklyCleanDone(weeklyEntry, sunNight), true);
-  assert.equal(isWeeklyCleanDone(weeklyEntry, nextMonMidnight), false);
+  assert.equal(isWeeklyCleanDone(weeklyEntry, sunBefore3), true);
+  assert.equal(isWeeklyCleanDone(weeklyEntry, sunAfter3), false);
 });
 
 test('backup reminder triggers only when more than 7 days have elapsed', () => {
@@ -147,11 +153,14 @@ test('backup reminder triggers only when more than 7 days have elapsed', () => {
   assert.equal(getBackupReminderStatus(null, created, eightDaysLater, 7).overdue, true);
 });
 
-test('getDefaultRunId picks Morning before 11:30 AM and Finishing from 11:30 AM onward', () => {
+test('getDefaultRunId picks Morning before 11:30 AM, Finishing 11:30–2:59 PM, and resets to Morning at 3:00 PM', () => {
   assert.equal(getDefaultRunId(localTime(2026, 12, 15, 6, 30, 0)), 'morning');
   assert.equal(getDefaultRunId(localTime(2026, 12, 15, 11, 29, 0)), 'morning');
   assert.equal(getDefaultRunId(localTime(2026, 12, 15, 11, 30, 0)), 'finishing');
-  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 12, 0, 0)), 'finishing');
+  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 14, 59, 0)), 'finishing');
+  assert.equal(getDefaultRunId(localTime(2026, 12, 15, 15, 0, 0)), 'morning');
+  assert.equal(isAfterWorkdayReset(localTime(2026, 12, 15, 14, 59, 0)), false);
+  assert.equal(isAfterWorkdayReset(localTime(2026, 12, 15, 15, 0, 0)), true);
 });
 
 test('twice-daily machine rinse tracks Morning (6:30 AM) and Finishing (12:00 PM) runs separately', () => {

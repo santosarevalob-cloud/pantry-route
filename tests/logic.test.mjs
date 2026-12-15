@@ -21,10 +21,13 @@ import {
   setLocationItemConfig,
   setLocationItemCount,
   setLocationReserveCount,
+  snoozeLowAlertUntilNextDay,
   startMachineTaskTimer,
   stepLocationItemCount,
+  syncWorkdayRollover,
   toggleMachineTask,
   undoBringLineDelivered,
+  unsnoozeLowAlert,
 } from '../js/logic.js';
 import {
   buildBackupPayload,
@@ -37,11 +40,11 @@ function localTime(year, month, day, hour = 10, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-test('v4 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
+test('v5 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 4);
+  assert.equal(data.dataVersion, 5);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -331,7 +334,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 4);
+  assert.equal(upgraded.dataVersion, 5);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -369,7 +372,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 4);
+  assert.equal(upgraded.dataVersion, 5);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -388,7 +391,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 4);
+  assert.equal(upgraded.dataVersion, 5);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -473,4 +476,61 @@ test('one-tap Bring List Delivered updates stock to target and Undo restores exa
   assert.equal(getLocationItemEntry(f27, whole).activeCount, 0);
   assert.equal(getLocationItemEntry(f27, whole).reserveCount, 1);
   assert.equal(data.bringPickedUp[`${f27.id}::${whole.id}`], true);
+});
+
+test('skipping half-full milk alert hides it until next workday after 3 PM, and clears if milk drops to 0 OUT', () => {
+  const morning10 = localTime(2026, 12, 15, 10, 0);
+  const before3pm = localTime(2026, 12, 15, 14, 59);
+  const after3pm = localTime(2026, 12, 15, 15, 5);
+  const data = createInitialData(morning10);
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+  const whole = data.items.find((i) => i.id === 'item-whole-milk');
+
+  // Half full milk (0.5) triggers low alert initially
+  setLocationItemCount(data, f27.id, whole.id, 0.5, morning10);
+  assert.equal(computeAlerts(data, morning10).low.length, 1);
+  assert.equal(computeAlerts(data, morning10).totalCount, 1);
+
+  // Skip alert til tomorrow -> suppressed for the rest of today's workday, still listed under snoozed
+  snoozeLowAlertUntilNextDay(data, f27.id, whole.id, morning10);
+  const duringDay = computeAlerts(data, before3pm);
+  assert.equal(duringDay.low.length, 0);
+  assert.equal(duringDay.totalCount, 0);
+  assert.equal(duringDay.snoozed.length, 1);
+
+  // After 3:00 PM reset (getting ready for tomorrow), the alert wakes back up automatically!
+  const nextWorkdayAlerts = computeAlerts(data, after3pm);
+  assert.equal(nextWorkdayAlerts.low.length, 1);
+  assert.equal(nextWorkdayAlerts.totalCount, 1);
+
+  // Re-snooze then bring back manually OR drop to 0 OUT (urgent OUT must never stay hidden)
+  snoozeLowAlertUntilNextDay(data, f27.id, whole.id, after3pm);
+  assert.equal(computeAlerts(data, after3pm).totalCount, 0);
+  unsnoozeLowAlert(data, f27.id, whole.id);
+  assert.equal(computeAlerts(data, after3pm).totalCount, 1);
+
+  snoozeLowAlertUntilNextDay(data, f27.id, whole.id, after3pm);
+  setLocationItemCount(data, f27.id, whole.id, 0, after3pm);
+  assert.equal(computeAlerts(data, after3pm).out.length, 1);
+});
+
+test('3:00 PM rollover resets floor walks and cart checkmarks without erasing shelf counts or milk dates', () => {
+  const midday = localTime(2026, 12, 15, 12, 30);
+  const after3pm = localTime(2026, 12, 15, 15, 1);
+  const data = createInitialData(midday);
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+
+  setFloorRunStatus(data, f27.id, 'finishing', 'done', midday);
+  setLocationItemCount(data, f27.id, 'item-whole-milk', 0.5, midday);
+  addLocationExpiration(data, f27.id, 'item-whole-milk', '2026-12-19', 1, '1/2', midday);
+  data.bringPickedUp['loc-27::item-whole-milk'] = true;
+
+  assert.equal(getFloorRunStatus(data, f27.id, 'finishing', midday), 'done');
+
+  // At 3:01 PM: floor walk resets to 'not_started' & bringPickedUp clears, while milk count & date remain intact!
+  assert.equal(syncWorkdayRollover(data, after3pm), true);
+  assert.equal(getFloorRunStatus(data, f27.id, 'finishing', after3pm), 'not_started');
+  assert.deepEqual(data.bringPickedUp, {});
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, 0.5);
+  assert.equal(f27.expirations.length, 1);
 });

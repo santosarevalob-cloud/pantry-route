@@ -7,6 +7,7 @@
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+export const WORKDAY_RESET_HOUR = 15; // 3:00 PM local time shifts into next workday prep
 
 export const WEEKDAY_NAMES = [
   'Sunday',
@@ -32,6 +33,46 @@ export function getLocalDateString(date = new Date()) {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Returns true at or after 3:00 PM local time, when the app resets completed daily
+ * walks and cleaning so you can prepare for the next day.
+ * @param {Date} [now]
+ * @returns {boolean}
+ */
+export function isAfterWorkdayReset(now = new Date()) {
+  return now.getHours() >= WORKDAY_RESET_HOUR;
+}
+
+/**
+ * Returns a Date anchored at local noon for the active pantry workday.
+ * Before 3:00 PM -> today's calendar day.
+ * At or after 3:00 PM -> tomorrow's calendar day ("Getting ready for next day").
+ * @param {Date} [now]
+ * @returns {Date}
+ */
+export function getWorkdayDate(now = new Date()) {
+  const offsetDays = isAfterWorkdayReset(now) ? 1 : 0;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays, 12, 0, 0, 0);
+}
+
+/**
+ * Returns the 'YYYY-MM-DD' key for the active pantry workday (rolls over at 3:00 PM).
+ * @param {Date} [now]
+ * @returns {string}
+ */
+export function getWorkdayDateString(now = new Date()) {
+  return getLocalDateString(getWorkdayDate(now));
+}
+
+/**
+ * Returns the Monday-to-Sunday week key for the active pantry workday.
+ * @param {Date} [now]
+ * @returns {string}
+ */
+export function getWorkdayWeekKey(now = new Date()) {
+  return getLocalWeekKey(getWorkdayDate(now));
 }
 
 /**
@@ -170,31 +211,31 @@ export function isFriday(now = new Date()) {
  * @returns {boolean}
  */
 export function shouldShowWeeklyClean(now = new Date(), alwaysShowWeeklyClean = false) {
-  return Boolean(alwaysShowWeeklyClean) || isFriday(now);
+  return Boolean(alwaysShowWeeklyClean) || isFriday(getWorkdayDate(now));
 }
 
 /**
- * Checks whether a floor's daily clean is done for the current local calendar day.
- * Automatically becomes false at local midnight.
+ * Checks whether a floor's daily clean is done for the current pantry workday.
+ * Automatically resets at 3:00 PM local time for the next day.
  * @param {{ lastDailyDate?: string | null } | undefined} cleaningEntry
  * @param {Date} [now]
  * @returns {boolean}
  */
 export function isDailyCleanDone(cleaningEntry, now = new Date()) {
   if (!cleaningEntry || !cleaningEntry.lastDailyDate) return false;
-  return cleaningEntry.lastDailyDate === getLocalDateString(now);
+  return cleaningEntry.lastDailyDate === getWorkdayDateString(now);
 }
 
 /**
- * Checks whether a floor's weekly deep clean is done for the current Monday–Sunday week.
- * Automatically resets at Monday 00:00 local time.
+ * Checks whether a floor's weekly deep clean is done for the active Monday–Sunday workday week.
+ * Automatically resets after Sunday 3:00 PM local time.
  * @param {{ lastWeeklyWeekKey?: string | null } | undefined} cleaningEntry
  * @param {Date} [now]
  * @returns {boolean}
  */
 export function isWeeklyCleanDone(cleaningEntry, now = new Date()) {
   if (!cleaningEntry || !cleaningEntry.lastWeeklyWeekKey) return false;
-  return cleaningEntry.lastWeeklyWeekKey === getLocalWeekKey(now);
+  return cleaningEntry.lastWeeklyWeekKey === getWorkdayWeekKey(now);
 }
 
 /**
@@ -214,19 +255,20 @@ export function isTwiceDailyTaskDone(taskEntry, now = new Date()) {
 /**
  * Returns the natural default daily run based on local phone time:
  * - Before 11:30 AM -> 'morning' (6:30 AM run)
- * - 11:30 AM or later -> 'finishing' (12:00 PM run)
+ * - 11:30 AM to 2:59 PM -> 'finishing' (12:00 PM run)
+ * - At or after 3:00 PM -> 'morning' (getting ready for tomorrow's 6:30 AM run)
  * @param {Date} [now]
  * @returns {'morning' | 'finishing'}
  */
 export function getDefaultRunId(now = new Date()) {
+  if (isAfterWorkdayReset(now)) return 'morning';
   const mins = now.getHours() * 60 + now.getMinutes();
   return mins < 11 * 60 + 30 ? 'morning' : 'finishing';
 }
 
 /**
- * Checks whether a twice-daily machine task is done.
- * When `runId` ('morning' or 'finishing') is provided, checks if it was done for that run today.
- * Otherwise checks if it was done within the last 12 hours.
+ * Checks whether a twice-daily machine task is done for the current workday.
+ * Resets at 3:00 PM local time ready for the next day.
  * @param {{ schedule?: string, lastDoneDate?: string | null, lastDoneAt?: string | null, lastDoneWeekKey?: string | null, lastDoneMorningDate?: string | null, lastDoneFinishingDate?: string | null }} task
  * @param {Date} [now]
  * @param {'morning' | 'finishing' | null} [runId]
@@ -234,21 +276,24 @@ export function getDefaultRunId(now = new Date()) {
  */
 export function isMachineTaskDone(task, now = new Date(), runId = null) {
   if (!task) return false;
-  const todayStr = getLocalDateString(now);
+  const workdayStr = getWorkdayDateString(now);
 
   if (task.schedule === 'twice_daily') {
     if (runId === 'morning') {
-      return task.lastDoneMorningDate === todayStr;
+      return task.lastDoneMorningDate === workdayStr;
     }
     if (runId === 'finishing') {
-      return task.lastDoneFinishingDate === todayStr;
+      return task.lastDoneFinishingDate === workdayStr;
+    }
+    if (task.lastDoneAt && getWorkdayDateString(new Date(task.lastDoneAt)) !== workdayStr) {
+      return false;
     }
     return isTwiceDailyTaskDone(task, now);
   }
   if (task.schedule === 'weekly') {
-    return Boolean(task.lastDoneWeekKey && task.lastDoneWeekKey === getLocalWeekKey(now));
+    return Boolean(task.lastDoneWeekKey && task.lastDoneWeekKey === getWorkdayWeekKey(now));
   }
-  return Boolean(task.lastDoneDate && task.lastDoneDate === todayStr);
+  return Boolean(task.lastDoneDate && task.lastDoneDate === workdayStr);
 }
 
 /**
@@ -259,6 +304,7 @@ export function getMachineTaskTimerStatus(task, now = new Date()) {
   if (!task || !task.startedAt || !task.minutes) return null;
   const startMs = new Date(task.startedAt).getTime();
   if (!Number.isFinite(startMs)) return null;
+  if (getWorkdayDateString(new Date(startMs)) !== getWorkdayDateString(now)) return null;
   if (task.lastDoneAt && new Date(task.lastDoneAt).getTime() >= startMs) return null;
 
   const totalMs = Math.max(1, Number(task.minutes)) * 60 * 1000;
@@ -295,16 +341,17 @@ export function shouldShowMachineTask(task, now = new Date(), alwaysShowWeeklyCl
   if (!task) return false;
   if (task.schedule === 'weekly') {
     const targetDay = Number.isFinite(Number(task.weeklyDay)) ? Number(task.weeklyDay) : 5;
-    return Boolean(alwaysShowWeeklyClean) || now.getDay() === targetDay;
+    return Boolean(alwaysShowWeeklyClean) || getWorkdayDate(now).getDay() === targetDay;
   }
   return true;
 }
 
 /**
- * Friday reserve refill shows on Fridays, or every day if enabled in Settings.
+ * Friday reserve refill shows on Friday workdays (including Thu after 3 PM prep),
+ * or every day if enabled in Settings.
  */
 export function shouldShowFridayReserveRefill(now = new Date(), alwaysShowFridayReserve = false) {
-  return Boolean(alwaysShowFridayReserve) || isFriday(now);
+  return Boolean(alwaysShowFridayReserve) || isFriday(getWorkdayDate(now));
 }
 
 /**
@@ -369,6 +416,22 @@ export function formatTodayHeading(now = new Date()) {
     }).format(now);
   } catch {
     return getLocalDateString(now);
+  }
+}
+
+/**
+ * Formats the upcoming workday name for After-3:00-PM prep labels, e.g. "Wednesday, Dec 16".
+ */
+export function formatWorkdayHeading(now = new Date()) {
+  const wd = getWorkdayDate(now);
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+    }).format(wd);
+  } catch {
+    return getLocalDateString(wd);
   }
 }
 

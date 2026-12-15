@@ -1,8 +1,8 @@
 import {
   classifyExpiration,
-  getLocalDateString,
-  getLocalWeekKey,
   getMachineTaskTimerStatus,
+  getWorkdayDateString,
+  getWorkdayWeekKey,
   isDailyCleanDone,
   isMachineTaskDone,
   isWeeklyCleanDone,
@@ -193,6 +193,10 @@ export function getLocationItemEntry(location, item) {
     Number.isFinite(Number(raw.alwaysBringQty)) && Number(raw.alwaysBringQty) > 0
       ? Number(raw.alwaysBringQty)
       : 1;
+  const alertSnoozedWorkday =
+    typeof raw.alertSnoozedWorkday === 'string' && raw.alertSnoozedWorkday
+      ? raw.alertSnoozedWorkday
+      : null;
 
   return {
     activeCount,
@@ -204,7 +208,13 @@ export function getLocationItemEntry(location, item) {
     reserveLowAt,
     alwaysBring,
     alwaysBringQty,
+    alertSnoozedWorkday,
   };
+}
+
+export function isItemAlertSnoozed(entry, now = new Date()) {
+  if (!entry || !entry.alertSnoozedWorkday) return false;
+  return entry.alertSnoozedWorkday === getWorkdayDateString(now);
 }
 
 /**
@@ -246,6 +256,7 @@ export function computeAlerts(data, now = new Date()) {
   const expiringSoon = [];
   const out = [];
   const low = [];
+  const snoozed = [];
   const reserveLow = [];
   const countsByLocation = {};
   const reserveCountsByLocation = {};
@@ -265,8 +276,12 @@ export function computeAlerts(data, now = new Date()) {
         out.push({ type: 'out', location, item, entry });
         locationAlertCount += 1;
       } else if (status === 'low') {
-        low.push({ type: 'low', location, item, entry });
-        locationAlertCount += 1;
+        if (isItemAlertSnoozed(entry, now)) {
+          snoozed.push({ type: 'low_snoozed', location, item, entry });
+        } else {
+          low.push({ type: 'low', location, item, entry });
+          locationAlertCount += 1;
+        }
       }
 
       const resStatus = getReserveStockStatus(entry, item);
@@ -371,6 +386,7 @@ export function computeAlerts(data, now = new Date()) {
     expiringSoon,
     out,
     low,
+    snoozed,
     reserveLow,
     countsByLocation,
     reserveCountsByLocation,
@@ -650,6 +666,7 @@ function ensureInventorySlot(location, item) {
     reserveLowAt: entry.reserveLowAt,
     alwaysBring: entry.alwaysBring,
     alwaysBringQty: entry.alwaysBringQty,
+    alertSnoozedWorkday: entry.alertSnoozedWorkday,
   };
   return location.inventory[item.id];
 }
@@ -665,13 +682,39 @@ export function setLocationItemCount(data, locationId, itemId, newCount, now = n
 
   if (newCount === null || newCount === undefined || newCount === '') {
     slot.activeCount = null;
+    slot.alertSnoozedWorkday = null;
   } else {
     const parsed = Number(newCount);
     if (!Number.isFinite(parsed) || parsed < 0) return false;
     slot.activeCount = normalizeNumericAmount(parsed, { allowFraction: allowHalf, isLevel });
+    // Clear any "skip alert til next day" flag if item hits 0 (OUT) or meets target (Full/Fine)
+    const statusAfter = getItemStockStatus(slot, item);
+    if (statusAfter === 'out' || statusAfter === 'ok') {
+      slot.alertSnoozedWorkday = null;
+    }
   }
 
   location.lastCheckedAt = now.toISOString();
+  return true;
+}
+
+export function snoozeLowAlertUntilNextDay(data, locationId, itemId, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return false;
+
+  const slot = ensureInventorySlot(location, item);
+  slot.alertSnoozedWorkday = getWorkdayDateString(now);
+  return true;
+}
+
+export function unsnoozeLowAlert(data, locationId, itemId) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return false;
+
+  const slot = ensureInventorySlot(location, item);
+  slot.alertSnoozedWorkday = null;
   return true;
 }
 
@@ -754,6 +797,7 @@ export function fillAllLocationItemsToTarget(data, locationId, now = new Date())
     const slot = ensureInventorySlot(location, item);
     if (slot.alwaysBring) continue;
     slot.activeCount = slot.activeTarget;
+    slot.alertSnoozedWorkday = null;
     changed = true;
   }
 
@@ -836,7 +880,7 @@ export function deleteLocationExpiration(data, locationId, expirationId) {
 }
 
 export function toggleDailyClean(data, locationId, now = new Date()) {
-  const todayStr = getLocalDateString(now);
+  const workdayStr = getWorkdayDateString(now);
   if (!data.cleaning[locationId]) data.cleaning[locationId] = {};
   const entry = data.cleaning[locationId];
 
@@ -850,13 +894,13 @@ export function toggleDailyClean(data, locationId, now = new Date()) {
 
   entry.prevDailyDate = entry.lastDailyDate || null;
   entry.prevDailyAt = entry.lastDailyAt || null;
-  entry.lastDailyDate = todayStr;
+  entry.lastDailyDate = workdayStr;
   entry.lastDailyAt = now.toISOString();
   return true;
 }
 
 export function toggleWeeklyClean(data, locationId, now = new Date()) {
-  const weekKey = getLocalWeekKey(now);
+  const weekKey = getWorkdayWeekKey(now);
   if (!data.cleaning[locationId]) data.cleaning[locationId] = {};
   const entry = data.cleaning[locationId];
 
@@ -876,12 +920,24 @@ export function toggleWeeklyClean(data, locationId, now = new Date()) {
 }
 
 /**
+ * Clears daily cart checkmarks when crossing the 3:00 PM workday boundary,
+ * keeping all counts, targets, and milk expiration dates intact.
+ */
+export function syncWorkdayRollover(data, now = new Date()) {
+  const currentWorkdayStr = getWorkdayDateString(now);
+  if (data.lastWorkdayDate === currentWorkdayStr) return false;
+  data.lastWorkdayDate = currentWorkdayStr;
+  data.bringPickedUp = {};
+  return true;
+}
+
+/**
  * Returns today's status ('not_started' | 'in_progress' | 'done') for a floor in a given run.
- * Resets automatically at local midnight when the date string rolls over.
+ * Resets automatically at 3:00 PM local time when the active workday shifts to tomorrow.
  */
 export function getFloorRunStatus(data, locationId, runId = 'morning', now = new Date()) {
   const entry = data.floorRuns?.[locationId]?.[runId];
-  if (!entry || entry.date !== getLocalDateString(now)) {
+  if (!entry || entry.date !== getWorkdayDateString(now)) {
     return 'not_started';
   }
   return entry.status || 'not_started';
@@ -891,7 +947,7 @@ export function setFloorRunStatus(data, locationId, runId = 'morning', status = 
   if (!data.floorRuns || typeof data.floorRuns !== 'object') data.floorRuns = {};
   if (!data.floorRuns[locationId]) data.floorRuns[locationId] = {};
   data.floorRuns[locationId][runId] = {
-    date: getLocalDateString(now),
+    date: getWorkdayDateString(now),
     status,
     updatedAt: now.toISOString(),
   };
@@ -1079,7 +1135,7 @@ export function toggleMachineTask(data, locationId, machineId, taskId, now = new
   const task = machine?.tasks?.find((t) => t.id === taskId);
   if (!task) return false;
 
-  const todayStr = getLocalDateString(now);
+  const workdayStr = getWorkdayDateString(now);
 
   if (isMachineTaskDone(task, now, runId)) {
     task.lastDoneAt = task.prevDoneAt || null;
@@ -1102,25 +1158,25 @@ export function toggleMachineTask(data, locationId, machineId, taskId, now = new
   task.prevDoneDate = task.lastDoneDate || null;
   task.prevDoneWeekKey = task.lastDoneWeekKey || null;
   task.lastDoneAt = now.toISOString();
-  task.lastDoneDate = todayStr;
-  task.lastDoneWeekKey = getLocalWeekKey(now);
+  task.lastDoneDate = workdayStr;
+  task.lastDoneWeekKey = getWorkdayWeekKey(now);
 
   if (task.schedule === 'twice_daily') {
     if (runId === 'morning') {
       task.prevDoneMorningDate = task.lastDoneMorningDate || null;
-      task.lastDoneMorningDate = todayStr;
+      task.lastDoneMorningDate = workdayStr;
     } else if (runId === 'finishing') {
       task.prevDoneFinishingDate = task.lastDoneFinishingDate || null;
-      task.lastDoneFinishingDate = todayStr;
+      task.lastDoneFinishingDate = workdayStr;
     } else {
       // Fallback if toggled without explicit runId
       const mins = now.getHours() * 60 + now.getMinutes();
-      if (mins < 11 * 60 + 30) {
+      if (mins < 11 * 60 + 30 || now.getHours() >= 15) {
         task.prevDoneMorningDate = task.lastDoneMorningDate || null;
-        task.lastDoneMorningDate = todayStr;
+        task.lastDoneMorningDate = workdayStr;
       } else {
         task.prevDoneFinishingDate = task.lastDoneFinishingDate || null;
-        task.lastDoneFinishingDate = todayStr;
+        task.lastDoneFinishingDate = workdayStr;
       }
     }
   }
@@ -1158,6 +1214,7 @@ export function markBringLineDelivered(
     slot.reserveCount = slot.reserveTarget;
   } else {
     slot.activeCount = slot.activeTarget;
+    slot.alertSnoozedWorkday = null;
     if (fromReserve > 0 && slot.reserveCount !== null) {
       slot.reserveCount = Math.max(0, Math.round((slot.reserveCount - fromReserve) * 100) / 100);
     }

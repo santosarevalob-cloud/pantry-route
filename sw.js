@@ -11,7 +11,7 @@
  * are NEVER deleted by an update.
  */
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const CACHE_PREFIX = 'pantry-route-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 
@@ -29,6 +29,7 @@ const APP_ASSETS = [
   './js/seed-data.js',
   './js/logic.js',
   './js/storage.js',
+  './js/milk-art.js',
   './js/ui-helpers.js',
   './js/screens-route.js',
   './js/screens-manage.js',
