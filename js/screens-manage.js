@@ -7,6 +7,8 @@ import {
 } from './logic.js';
 import {
   BRING_TIMINGS,
+  DEFAULT_LEVEL_LOW,
+  DEFAULT_LEVEL_TARGET,
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
   createLocation,
@@ -30,6 +32,52 @@ function moveArrayItem(arr, index, delta) {
   const [removed] = arr.splice(index, 1);
   arr.splice(target, 0, removed);
   return true;
+}
+
+/**
+ * More Tab Hub (Contacts & Settings)
+ */
+export function renderMoreScreen({ state, now, navigate }) {
+  const lastBackupText = state.lastBackupAt
+    ? formatLocalDateTime(state.lastBackupAt, now)
+    : 'Never';
+
+  return {
+    title: 'More',
+    subtitle: `Pantry Route v${APP_VERSION}`,
+    html: `
+      <div class="card-stack">
+        <button type="button" class="list-row-btn" id="more-go-contacts">
+          <div class="list-row-main">
+            <div class="list-row-title">Contacts</div>
+            <div class="small muted">${
+              state.contacts.length
+                ? `${state.contacts.length} tech phone ${state.contacts.length === 1 ? 'number' : 'numbers'}`
+                : 'Tech & support phone numbers'
+            }</div>
+          </div>
+          <span aria-hidden="true" style="font-size:1.3rem;font-weight:700;color:var(--text-muted)">›</span>
+        </button>
+
+        <button type="button" class="list-row-btn" id="more-go-settings">
+          <div class="list-row-main">
+            <div class="list-row-title">Settings</div>
+            <div class="small muted">Floors, items, machines, rules, backup & version</div>
+          </div>
+          <span aria-hidden="true" style="font-size:1.3rem;font-weight:700;color:var(--text-muted)">›</span>
+        </button>
+      </div>
+
+      <div class="card card-stack">
+        <div class="small">App version: <strong>${escapeHtml(APP_VERSION)}</strong></div>
+        <div class="small muted">Last backup: ${escapeHtml(lastBackupText)}</div>
+      </div>
+    `,
+    bind(root) {
+      root.querySelector('#more-go-contacts').addEventListener('click', () => navigate('contacts'));
+      root.querySelector('#more-go-settings').addEventListener('click', () => navigate('settings'));
+    },
+  };
 }
 
 /**
@@ -117,7 +165,7 @@ export function renderContactsScreen({ state, commit, rerender }) {
   return {
     title: 'Contacts',
     subtitle: 'Tech & support phone numbers',
-    backTo: 'home',
+    backTo: 'more',
     html: `
       <button type="button" class="btn btn-primary btn-block" id="btn-add-contact">+ Add Contact</button>
       <div class="card-stack">${listHtml}</div>
@@ -194,7 +242,7 @@ export function renderSettingsScreen({
   return {
     title: 'Settings',
     subtitle: `Version ${APP_VERSION}`,
-    backTo: 'home',
+    backTo: 'more',
     html: `
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Setup & Lists</h3>
@@ -213,14 +261,22 @@ export function renderSettingsScreen({
           </div>
           <span aria-hidden="true" style="font-size:1.3rem;font-weight:700">›</span>
         </button>
+
+        <button type="button" class="list-row-btn" id="btn-go-machine-types">
+          <div class="list-row-main">
+            <div class="list-row-title">Edit Machine Types</div>
+            <div class="small muted">${state.machineTypes.length} machine types</div>
+          </div>
+          <span aria-hidden="true" style="font-size:1.3rem;font-weight:700">›</span>
+        </button>
       </section>
 
       <section class="card card-stack">
-        <h3 class="section-heading" style="margin-top:0">Alerts & Cleaning Rules</h3>
+        <h3 class="section-heading" style="margin-top:0">Alerts & Friday Rules</h3>
 
         <div class="field">
           <div class="field-label">Expiring soon warning (days)</div>
-          <div class="small muted">Items expiring within this many days show in "Expiring soon".</div>
+          <div class="small muted">Items expiring within this many days show in "Expiring soon" (default 3).</div>
           <div class="counter-controls" style="margin-top:4px">
             <button type="button" class="step-btn" id="btn-exp-days-minus" aria-label="Decrease expiring soon days">−</button>
             <input type="text" inputmode="numeric" pattern="[0-9]*" id="input-exp-days" class="count-input" value="${state.settings.expiringSoonDays}" aria-label="Expiring soon days">
@@ -230,17 +286,25 @@ export function renderSettingsScreen({
 
         <label class="switch-row" style="padding-top:8px;border-top:1px solid var(--border)">
           <div>
-            <div class="field-label">Show weekly deep clean every day</div>
-            <div class="small muted">Normally it only shows on Fridays.</div>
+            <div class="field-label">Show weekly cleaning every day</div>
+            <div class="small muted">Normally weekly deep clean and Friday tasks only show on their day.</div>
           </div>
           <input type="checkbox" class="switch-input" id="toggle-always-weekly" ${state.settings.alwaysShowWeeklyClean ? 'checked' : ''}>
+        </label>
+
+        <label class="switch-row" style="padding-top:8px;border-top:1px solid var(--border)">
+          <div>
+            <div class="field-label">Show Friday reserve refill every day</div>
+            <div class="small muted">Normally "Friday reserve refill" only shows on the Bring list on Fridays.</div>
+          </div>
+          <input type="checkbox" class="switch-input" id="toggle-always-reserve" ${state.settings.alwaysShowFridayReserve ? 'checked' : ''}>
         </label>
       </section>
 
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Backup & Restore</h3>
         <div class="small muted">Last backup: <strong>${escapeHtml(lastBackupText)}</strong></div>
-        <div class="small muted">Saves one file containing all floors, counts, expiration dates, cleaning logs, items, and contacts.</div>
+        <div class="small muted">Saves one file containing all floors, machines, counts, levels, expiration dates, cleaning logs, items, and contacts.</div>
         <button type="button" class="btn btn-primary btn-block" id="btn-backup-now">Save Backup File</button>
         <button type="button" class="btn btn-secondary btn-block" id="btn-restore-pick">Restore from Backup File</button>
         <input type="file" id="restore-file-input" class="sr-only-input" accept=".json,application/json">
@@ -258,10 +322,10 @@ export function renderSettingsScreen({
     bind(root) {
       root.querySelector('#btn-go-floors').addEventListener('click', () => navigate('settings-floors'));
       root.querySelector('#btn-go-items').addEventListener('click', () => navigate('settings-items'));
+      root.querySelector('#btn-go-machine-types').addEventListener('click', () => navigate('settings-machine-types'));
 
       const setExpDays = async (nextVal) => {
-        const clean = Math.max(0, Math.floor(Number(nextVal) || 0));
-        state.settings.expiringSoonDays = clean;
+        state.settings.expiringSoonDays = Math.max(0, Math.floor(Number(nextVal) || 0));
         await commit();
         rerender();
       };
@@ -282,12 +346,21 @@ export function renderSettingsScreen({
         await commit();
         showToast(
           state.settings.alwaysShowWeeklyClean
-            ? 'Weekly deep clean shown every day'
-            : 'Weekly deep clean shown on Fridays only'
+            ? 'Weekly cleaning shown every day'
+            : 'Weekly cleaning shown on scheduled days only'
         );
       });
 
-      // Backup
+      root.querySelector('#toggle-always-reserve').addEventListener('change', async (e) => {
+        state.settings.alwaysShowFridayReserve = Boolean(e.target.checked);
+        await commit();
+        showToast(
+          state.settings.alwaysShowFridayReserve
+            ? 'Friday reserve refill shown every day'
+            : 'Friday reserve refill shown on Fridays only'
+        );
+      });
+
       root.querySelector('#btn-backup-now').addEventListener('click', async () => {
         const result = await shareOrDownloadBackup(state, new Date());
         if (result.cancelled) {
@@ -304,7 +377,6 @@ export function renderSettingsScreen({
         rerender();
       });
 
-      // Restore
       const fileInput = root.querySelector('#restore-file-input');
       root.querySelector('#btn-restore-pick').addEventListener('click', () => {
         fileInput.value = '';
@@ -317,8 +389,7 @@ export function renderSettingsScreen({
 
         let parsed;
         try {
-          const text = await file.text();
-          parsed = JSON.parse(text);
+          parsed = JSON.parse(await file.text());
         } catch {
           openModal({
             title: 'Could not read backup file',
@@ -389,9 +460,124 @@ export function renderSettingsScreen({
       }
 
       root.querySelector('#btn-check-update').addEventListener('click', async () => {
-        if (typeof checkForUpdates === 'function') {
-          await checkForUpdates();
-        }
+        if (typeof checkForUpdates === 'function') await checkForUpdates();
+      });
+    },
+  };
+}
+
+/**
+ * Sub-screen: Manage Machine Types
+ */
+export function renderManageMachineTypesScreen({ state, commit, rerender }) {
+  const openTypeModal = (existing = null) => {
+    const defaultIds = new Set(existing?.defaultItemIds || []);
+    const machineItems = state.items.filter((it) => {
+      const cat = state.categories.find((c) => c.id === it.categoryId);
+      return Boolean(it.requiresMachine || cat?.requiresMachine || defaultIds.has(it.id));
+    });
+
+    openModal({
+      title: existing ? `Edit ${existing.name}` : 'Add Machine Type',
+      bodyHtml: `
+        <form id="mt-form" class="card-stack">
+          <div class="field">
+            <label class="field-label" for="mt-name">Type name</label>
+            <input id="mt-name" type="text" class="input" required value="${escapeHtml(existing?.name || '')}" placeholder="For example: Keurig">
+          </div>
+          <div class="card-stack">
+            <div class="field-label">Default items used by this machine type</div>
+            ${machineItems
+              .map(
+                (it) => `
+                  <label class="switch-row" style="min-height:42px;border-bottom:1px solid var(--border)">
+                    <span class="small">${escapeHtml(it.name)}</span>
+                    <input type="checkbox" class="switch-input" data-mt-item="${escapeHtml(it.id)}" ${defaultIds.has(it.id) ? 'checked' : ''}>
+                  </label>
+                `
+              )
+              .join('')}
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">${existing ? 'Save Machine Type' : 'Add Machine Type'}</button>
+        </form>
+      `,
+      onMount(modalRoot, close) {
+        modalRoot.querySelector('#mt-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const name = modalRoot.querySelector('#mt-name').value.trim();
+          if (!name) return;
+          const itemIds = Array.from(modalRoot.querySelectorAll('[data-mt-item]:checked')).map(
+            (el) => el.dataset.mtItem
+          );
+          if (existing) {
+            existing.name = name;
+            existing.defaultItemIds = itemIds;
+            showToast('Machine type saved');
+          } else {
+            state.machineTypes.push({
+              id: generateId('mt'),
+              name,
+              defaultItemIds: itemIds,
+            });
+            showToast('Machine type added');
+          }
+          await commit();
+          close();
+          rerender();
+        });
+      },
+    });
+  };
+
+  const rowsHtml = state.machineTypes
+    .map((mt) => {
+      const count = mt.defaultItemIds.length;
+      return `
+        <div class="card card-stack">
+          <div>
+            <div style="font-weight:700">${escapeHtml(mt.name)}</div>
+            <div class="small muted">${count} default ${count === 1 ? 'item' : 'items'}</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary btn-compact" style="flex:1" data-edit-mt="${escapeHtml(mt.id)}">Edit</button>
+            <button type="button" class="btn btn-danger btn-compact" data-del-mt="${escapeHtml(mt.id)}">Delete</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  return {
+    title: 'Machine Types',
+    subtitle: 'Editable list of machine templates',
+    backTo: 'settings',
+    html: `
+      <button type="button" class="btn btn-primary btn-block" id="btn-add-mt">+ Add Machine Type</button>
+      <div class="card-stack">${rowsHtml}</div>
+    `,
+    bind(root) {
+      root.querySelector('#btn-add-mt').addEventListener('click', () => openTypeModal(null));
+      root.querySelectorAll('[data-edit-mt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mt = state.machineTypes.find((m) => m.id === btn.dataset.editMt);
+          if (mt) openTypeModal(mt);
+        });
+      });
+      root.querySelectorAll('[data-del-mt]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mt = state.machineTypes.find((m) => m.id === btn.dataset.delMt);
+          if (!mt) return;
+          const ok = await confirmAction({
+            title: 'Delete machine type?',
+            message: `Remove "${mt.name}" from Machine Types? Existing floor machines keep their details.`,
+            confirmLabel: 'Delete Type',
+          });
+          if (!ok) return;
+          state.machineTypes = state.machineTypes.filter((m) => m.id !== mt.id);
+          await commit();
+          showToast('Machine type deleted');
+          rerender();
+        });
       });
     },
   };
@@ -422,10 +608,6 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
               <option value="no">No</option>
             </select>
           </div>
-          <label class="switch-row">
-            <span>Has espresso machine?</span>
-            <input id="new-floor-espresso" type="checkbox" class="switch-input" checked>
-          </label>
           <button type="submit" class="btn btn-primary btn-block">Add Floor</button>
         </form>
       `,
@@ -436,7 +618,6 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
           if (!name) return;
           const active = modalRoot.querySelector('#new-floor-active').checked;
           const needsCart = modalRoot.querySelector('#new-floor-cart').value;
-          const hasEspresso = modalRoot.querySelector('#new-floor-espresso').checked;
 
           state.locations.push(
             createLocation({
@@ -445,7 +626,6 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
               active,
               inactiveNote: active ? '' : 'Not open yet',
               needsCart,
-              hasEspresso,
             })
           );
           await commit();
@@ -460,13 +640,11 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
   const rowsHtml = state.locations
     .map((loc, index) => {
       const inactiveBadge = !loc.active
-        ? `<span class="pill pill-warn">${escapeHtml(loc.inactiveNote || 'Inactive')}</span>`
-        : `<span class="pill pill-ok">Active</span>`;
+        ? `<span class="pill pill-orange">${escapeHtml(loc.inactiveNote || 'Inactive')}</span>`
+        : `<span class="pill pill-green">Active</span>`;
       const cartBadge =
         loc.needsCart === 'yes' ? `<span class="pill pill-info">Cart</span>` : '';
-      const espressoBadge = !loc.hasEspresso
-        ? `<span class="pill">No espresso</span>`
-        : '';
+      const machineCount = loc.machines?.length || 0;
 
       return `
         <div class="card card-stack">
@@ -476,7 +654,7 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
               <div class="pill-row" style="margin-top:6px">
                 ${inactiveBadge}
                 ${cartBadge}
-                ${espressoBadge}
+                <span class="pill pill-gray">${machineCount} ${machineCount === 1 ? 'machine' : 'machines'}</span>
               </div>
             </div>
             <label style="display:flex;flex-direction:column;align-items:center;gap:4px">
@@ -501,7 +679,7 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
     backTo: 'settings',
     html: `
       <button type="button" class="btn btn-primary btn-block" id="btn-add-floor">+ Add Floor</button>
-      <div class="small muted">Use ↑ and ↓ to match your exact walking order. Inactive floors stay hidden from checklists until switched on.</div>
+      <div class="small muted">Use ↑ and ↓ to match your exact walking order. Inactive floors stay hidden until switched on.</div>
       <div class="card-stack">${rowsHtml}</div>
     `,
     bind(root) {
@@ -567,15 +745,20 @@ export function renderEditFloorScreen({
 
       const rows = catItems
         .map((item) => {
-          const lockedByNoEspresso = Boolean(cat.requiresEspresso && !floor.hasEspresso);
+          const needsMachine = Boolean(item.requiresMachine || cat.requiresMachine || cat.requiresEspresso);
+          const usedByMachine = floor.machines.some(
+            (m) => Array.isArray(m.usedItemIds) && m.usedItemIds.includes(item.id)
+          );
+          const lockedNoMachine = needsMachine && !usedByMachine;
           const isTurnedOn = !floor.disabledItemIds.includes(item.id);
+
           return `
             <label class="switch-row" style="padding:8px 0;border-bottom:1px solid var(--border)">
               <div>
                 <div style="font-weight:700">${escapeHtml(item.name)}</div>
                 ${
-                  lockedByNoEspresso
-                    ? `<div class="small muted">Automatically hidden because "Has espresso" is No</div>`
+                  lockedNoMachine
+                    ? `<div class="small muted">Hidden — no machine on this floor uses it</div>`
                     : `<div class="small muted">${escapeHtml(item.unit || 'units')}</div>`
                 }
               </div>
@@ -583,8 +766,8 @@ export function renderEditFloorScreen({
                 type="checkbox"
                 class="switch-input"
                 data-floor-item-toggle="${escapeHtml(item.id)}"
-                ${isTurnedOn && !lockedByNoEspresso ? 'checked' : ''}
-                ${lockedByNoEspresso ? 'disabled' : ''}
+                ${isTurnedOn && !lockedNoMachine ? 'checked' : ''}
+                ${lockedNoMachine ? 'disabled' : ''}
               >
             </label>
           `;
@@ -633,35 +816,17 @@ export function renderEditFloorScreen({
           </select>
         </div>
 
-        <label class="switch-row">
-          <div>
-            <div class="field-label">Has espresso?</div>
-            <div class="small muted">If No, espresso bean items hide automatically on this floor.</div>
-          </div>
-          <input id="ef-espresso" type="checkbox" class="switch-input" ${floor.hasEspresso ? 'checked' : ''}>
-        </label>
-
-        <div class="field">
-          <label class="field-label" for="ef-brand">Espresso brand (optional)</label>
-          <input id="ef-brand" type="text" class="input" value="${escapeHtml(floor.espressoBrand || '')}" placeholder="Leave blank if unknown">
-        </div>
-
-        <div class="field">
-          <label class="field-label" for="ef-machine">Machine name (optional)</label>
-          <input id="ef-machine" type="text" class="input" value="${escapeHtml(floor.machineName || '')}" placeholder="Leave blank if unknown">
-        </div>
-
         <button type="submit" class="btn btn-primary btn-block">Save Floor Details</button>
       </form>
 
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Items Used on This Floor</h3>
-        <div class="small muted">Turn off any item that this floor does not carry.</div>
+        <div class="small muted">Machine items hide automatically when no machine on this floor uses them. You can edit machines directly on the Floor Checklist.</div>
         ${itemTogglesHtml}
       </section>
 
       <div class="card card-stack">
-        <button type="button" class="btn btn-secondary btn-block" id="btn-open-checklist">Open Floor Checklist</button>
+        <button type="button" class="btn btn-secondary btn-block" id="btn-open-checklist">Open Floor Checklist & Machines</button>
         <button type="button" class="btn btn-danger btn-block" id="btn-delete-floor">Delete This Floor</button>
       </div>
     `,
@@ -675,27 +840,22 @@ export function renderEditFloorScreen({
         floor.active = root.querySelector('#ef-active').checked;
         floor.inactiveNote = root.querySelector('#ef-inactive-note').value.trim();
         floor.needsCart = root.querySelector('#ef-cart').value;
-        floor.hasEspresso = root.querySelector('#ef-espresso').checked;
-        floor.espressoBrand = root.querySelector('#ef-brand').value.trim();
-        floor.machineName = root.querySelector('#ef-machine').value.trim();
 
         await commit();
         showToast('Floor saved');
         rerender();
       });
 
-      // Live toggle espresso flag too so item list locks/unlocks immediately
-      root.querySelector('#ef-espresso').addEventListener('change', async (e) => {
-        floor.hasEspresso = Boolean(e.target.checked);
-        await commit();
-        rerender();
-      });
-
       root.querySelectorAll('[data-floor-item-toggle]').forEach((input) => {
         input.addEventListener('change', async () => {
           const itemId = input.dataset.floorItemToggle;
-          const cat = categoryMap.get(state.items.find((i) => i.id === itemId)?.categoryId);
-          if (cat?.requiresEspresso && !floor.hasEspresso) return;
+          const item = state.items.find((i) => i.id === itemId);
+          const cat = categoryMap.get(item?.categoryId);
+          const needsMachine = Boolean(item?.requiresMachine || cat?.requiresMachine || cat?.requiresEspresso);
+          const usedByMachine = floor.machines.some(
+            (m) => Array.isArray(m.usedItemIds) && m.usedItemIds.includes(itemId)
+          );
+          if (needsMachine && !usedByMachine) return;
 
           if (input.checked) {
             floor.disabledItemIds = floor.disabledItemIds.filter((id) => id !== itemId);
@@ -713,7 +873,7 @@ export function renderEditFloorScreen({
       root.querySelector('#btn-delete-floor').addEventListener('click', async () => {
         const ok = await confirmAction({
           title: 'Delete floor?',
-          message: `Permanently delete ${formatLocationTitle(floor)} and all of its saved counts, expiration dates, and notes?`,
+          message: `Permanently delete ${formatLocationTitle(floor)} and all of its saved counts, machines, expiration dates, and notes?`,
           confirmLabel: 'Delete Floor',
         });
         if (!ok) return;
@@ -742,10 +902,10 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
           </div>
           <label class="switch-row">
             <div>
-              <div class="field-label">Only on espresso floors?</div>
-              <div class="small muted">Automatically hides this category on floors marked "Has espresso: No".</div>
+              <div class="field-label">Only on floors with a matching machine?</div>
+              <div class="small muted">Hides items automatically if no machine on a floor uses them.</div>
             </div>
-            <input id="cat-espresso" type="checkbox" class="switch-input" ${existing?.requiresEspresso ? 'checked' : ''}>
+            <input id="cat-machine" type="checkbox" class="switch-input" ${existing?.requiresMachine ? 'checked' : ''}>
           </label>
           <button type="submit" class="btn btn-primary btn-block">${existing ? 'Save Category' : 'Add Category'}</button>
         </form>
@@ -755,17 +915,18 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
           e.preventDefault();
           const name = modalRoot.querySelector('#cat-name').value.trim();
           if (!name) return;
-          const requiresEspresso = modalRoot.querySelector('#cat-espresso').checked;
+          const requiresMachine = modalRoot.querySelector('#cat-machine').checked;
 
           if (existing) {
             existing.name = name;
-            existing.requiresEspresso = requiresEspresso;
+            existing.requiresMachine = requiresMachine;
             showToast('Category updated');
           } else {
             state.categories.push({
               id: generateId('cat'),
               name,
-              requiresEspresso,
+              requiresMachine,
+              requiresEspresso: false,
             });
             showToast('Category added');
           }
@@ -780,6 +941,12 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
   const openItemModal = (existing = null, defaultCatId = null) => {
     const catId = existing?.categoryId || defaultCatId || state.categories[0]?.id || '';
     const timing = existing?.bringTiming || 'midday';
+    const currentTrackStyle =
+      existing?.trackMode === 'level'
+        ? 'level'
+        : existing?.allowHalfSteps
+        ? 'count_half'
+        : 'count';
 
     openModal({
       title: existing ? 'Edit Item' : 'Add Item',
@@ -803,8 +970,17 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
           </div>
 
           <div class="field">
+            <label class="field-label" for="it-track-style">How to track</label>
+            <select id="it-track-style" class="select">
+              <option value="count" ${currentTrackStyle === 'count' ? 'selected' : ''}>Count (whole numbers: 0, 1, 2...)</option>
+              <option value="count_half" ${currentTrackStyle === 'count_half' ? 'selected' : ''}>Count with half steps (0.5, 1, 1.5...)</option>
+              <option value="level" ${currentTrackStyle === 'level' ? 'selected' : ''}>Level (Empty, 1/4, 1/2, 3/4, Full)</option>
+            </select>
+          </div>
+
+          <div class="field">
             <label class="field-label" for="it-unit">Unit (how you count it)</label>
-            <input id="it-unit" type="text" class="input" required value="${escapeHtml(existing?.unit || 'boxes')}" placeholder="jugs, bags, boxes, sleeves, tanks">
+            <input id="it-unit" type="text" class="input" required value="${escapeHtml(existing?.unit || 'boxes')}" placeholder="jugs, bags, boxes, sleeves, packs, tanks">
           </div>
 
           <div class="field">
@@ -825,14 +1001,22 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
             <input id="it-exp" type="checkbox" class="switch-input" ${existing?.tracksExpiration ? 'checked' : ''}>
           </label>
 
-          <div class="form-grid-2">
+          <label class="switch-row">
+            <div>
+              <div class="field-label">Only show when a machine uses it?</div>
+              <div class="small muted">Off = shows on every floor by default.</div>
+            </div>
+            <input id="it-req-mach" type="checkbox" class="switch-input" ${existing?.requiresMachine ? 'checked' : ''}>
+          </label>
+
+          <div class="form-grid-2" id="it-count-defaults" ${currentTrackStyle === 'level' ? 'hidden' : ''}>
             <div class="field">
               <label class="field-label" for="it-target">Default target</label>
-              <input id="it-target" type="text" inputmode="numeric" pattern="[0-9]*" class="input" value="${existing?.defaultTarget ?? DEFAULT_TARGET_COUNT}">
+              <input id="it-target" type="text" inputmode="decimal" class="input" value="${existing?.defaultTarget ?? DEFAULT_TARGET_COUNT}">
             </div>
             <div class="field">
               <label class="field-label" for="it-low">Default low level</label>
-              <input id="it-low" type="text" inputmode="numeric" pattern="[0-9]*" class="input" value="${existing?.defaultLowAt ?? DEFAULT_LOW_LEVEL}">
+              <input id="it-low" type="text" inputmode="decimal" class="input" value="${existing?.defaultLowAt ?? DEFAULT_LOW_LEVEL}">
             </div>
           </div>
 
@@ -840,33 +1024,47 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
         </form>
       `,
       onMount: (modalRoot, close) => {
+        const trackSel = modalRoot.querySelector('#it-track-style');
+        const countDefs = modalRoot.querySelector('#it-count-defaults');
+        trackSel.addEventListener('change', () => {
+          countDefs.hidden = trackSel.value === 'level';
+        });
+
         modalRoot.querySelector('#item-form').addEventListener('submit', async (e) => {
           e.preventDefault();
           const name = modalRoot.querySelector('#it-name').value.trim();
           const categoryId = modalRoot.querySelector('#it-cat').value;
+          const style = trackSel.value;
+          const trackMode = style === 'level' ? 'level' : 'count';
+          const allowHalfSteps = style === 'count_half';
           const unit = modalRoot.querySelector('#it-unit').value.trim() || 'units';
           const bringTiming = modalRoot.querySelector('#it-timing').value;
           const tracksExpiration = modalRoot.querySelector('#it-exp').checked;
-          const defaultTarget = Math.max(
-            0,
-            Math.floor(Number(modalRoot.querySelector('#it-target').value.replace(/[^0-9]/g, '') || DEFAULT_TARGET_COUNT))
-          );
-          const defaultLowAt = Math.max(
-            0,
-            Math.floor(Number(modalRoot.querySelector('#it-low').value.replace(/[^0-9]/g, '') || DEFAULT_LOW_LEVEL))
-          );
+          const requiresMachine = modalRoot.querySelector('#it-req-mach').checked;
+
+          const defaultTarget =
+            trackMode === 'level'
+              ? DEFAULT_LEVEL_TARGET
+              : Math.max(0, Number(modalRoot.querySelector('#it-target').value) || DEFAULT_TARGET_COUNT);
+          const defaultLowAt =
+            trackMode === 'level'
+              ? DEFAULT_LEVEL_LOW
+              : Math.max(0, Number(modalRoot.querySelector('#it-low').value) || DEFAULT_LOW_LEVEL);
 
           if (!name) return;
 
           if (existing) {
             existing.name = name;
             existing.categoryId = categoryId;
+            existing.trackMode = trackMode;
+            existing.allowHalfSteps = allowHalfSteps;
             existing.unit = unit;
             existing.bringTiming = bringTiming;
             existing.tracksExpiration = tracksExpiration;
+            existing.requiresMachine = requiresMachine;
             existing.defaultTarget = defaultTarget;
             existing.defaultLowAt = defaultLowAt;
-            existing.isExample = false; // Cleared once replaced with real item info
+            existing.isExample = false;
             showToast('Item updated');
           } else {
             state.items.push({
@@ -874,7 +1072,10 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
               name,
               categoryId,
               unit,
+              trackMode,
+              allowHalfSteps,
               tracksExpiration,
+              requiresMachine,
               bringTiming,
               defaultTarget,
               defaultLowAt,
@@ -896,16 +1097,14 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
       const count = state.items.filter((it) => it.categoryId === cat.id).length;
       return `
         <div class="card card-stack">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-            <div>
-              <div style="font-weight:700">${escapeHtml(cat.name)}</div>
-              <div class="small muted">${count} ${count === 1 ? 'item' : 'items'}${cat.requiresEspresso ? ' • Espresso floors only' : ''}</div>
-            </div>
+          <div>
+            <div style="font-weight:700">${escapeHtml(cat.name)}</div>
+            <div class="small muted">${count} ${count === 1 ? 'item' : 'items'}${cat.requiresMachine ? ' • Machine items' : ''}</div>
           </div>
           <div class="btn-row">
             <button type="button" class="btn-icon" data-move-cat="${idx}" data-delta="-1" ${idx === 0 ? 'disabled' : ''} aria-label="Move ${escapeHtml(cat.name)} up">↑</button>
             <button type="button" class="btn-icon" data-move-cat="${idx}" data-delta="1" ${idx === state.categories.length - 1 ? 'disabled' : ''} aria-label="Move ${escapeHtml(cat.name)} down">↓</button>
-            <button type="button" class="btn btn-secondary btn-compact" style="flex:1" data-edit-cat="${escapeHtml(cat.id)}">Rename</button>
+            <button type="button" class="btn btn-secondary btn-compact" style="flex:1" data-edit-cat="${escapeHtml(cat.id)}">Edit</button>
             <button type="button" class="btn btn-danger btn-compact" data-del-cat="${escapeHtml(cat.id)}">Delete</button>
           </div>
         </div>
@@ -921,14 +1120,21 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
       const itemCards = catItems.length
         ? catItems
             .map((item) => {
-              const exBadge = item.isExample ? `<span class="pill pill-warn">Example</span>` : '';
+              const modeLabel =
+                item.trackMode === 'level'
+                  ? 'Level'
+                  : item.allowHalfSteps
+                  ? 'Count (0.5 steps)'
+                  : 'Count';
               const expBadge = item.tracksExpiration ? `<span class="pill pill-info">Tracks dates</span>` : '';
+              const exBadge = item.isExample ? `<span class="pill pill-orange">Example</span>` : '';
               return `
                 <div class="card card-stack">
                   <div>
                     <div class="item-name">${escapeHtml(item.name)}</div>
                     <div class="pill-row" style="margin-top:6px">
                       ${exBadge}
+                      <span class="pill">${escapeHtml(modeLabel)}</span>
                       <span class="pill">${escapeHtml(item.unit)}</span>
                       <span class="pill">${escapeHtml(timingLabel(item.bringTiming))}</span>
                       ${expBadge}
@@ -961,11 +1167,6 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
     subtitle: 'Shared across all floors',
     backTo: 'settings',
     html: `
-      <div class="banner banner-info">
-        <div class="banner-title">Starter items are marked "Example"</div>
-        <div class="small">Tap <strong>Edit / Rename</strong> on any starter item to swap in your real brands, or add new teas and supplies anytime.</div>
-      </div>
-
       <div class="btn-row">
         <button type="button" class="btn btn-primary" style="flex:1" id="btn-add-item">+ Add Item</button>
         <button type="button" class="btn btn-secondary" style="flex:1" id="btn-add-cat">+ Add Category</button>
@@ -1012,6 +1213,9 @@ export function renderManageItemsScreen({ state, commit, rerender }) {
             delete loc.inventory[item.id];
             loc.disabledItemIds = loc.disabledItemIds.filter((id) => id !== item.id);
             loc.expirations = loc.expirations.filter((e) => e.itemId !== item.id);
+            for (const m of loc.machines || []) {
+              m.usedItemIds = m.usedItemIds.filter((id) => id !== item.id);
+            }
           }
           await commit();
           showToast('Item deleted');

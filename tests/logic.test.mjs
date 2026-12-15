@@ -1,0 +1,342 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createInitialData } from '../js/seed-data.js';
+import {
+  addLocationExpiration,
+  buildCategoryMap,
+  computeAlerts,
+  computeBringList,
+  getItemStockStatus,
+  getLocationItemEntry,
+  getReserveStockStatus,
+  isItemEnabledOnLocation,
+  setLocationItemConfig,
+  setLocationItemCount,
+  setLocationReserveCount,
+  stepLocationItemCount,
+  toggleMachineTask,
+} from '../js/logic.js';
+import {
+  buildBackupPayload,
+  migrateData,
+  validateBackupPayload,
+} from '../js/storage.js';
+import { isMachineTaskDone } from '../js/dates.js';
+
+function localTime(year, month, day, hour = 10, minute = 0) {
+  return new Date(year, month - 1, day, hour, minute, 0, 0);
+}
+
+test('v2 initial seed data sets route order, default 3-day window, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
+  const now = localTime(2026, 12, 15);
+  const data = createInitialData(now);
+
+  assert.equal(data.dataVersion, 2);
+  assert.equal(data.settings.expiringSoonDays, 3);
+
+  assert.deepEqual(
+    data.locations.map((l) => l.name),
+    [
+      '27',
+      '28',
+      '25',
+      '21 - Room 2100',
+      '21 - Room 2130',
+      '21 - Room 2140',
+      '19',
+      '18',
+      '17',
+      '16',
+      '14',
+      '13',
+    ]
+  );
+
+  const f25 = data.locations.find((l) => l.name === '25');
+  assert.equal(f25.active, false);
+  assert.equal(f25.inactiveNote, 'Not open yet');
+
+  const f2140 = data.locations.find((l) => l.name === '21 - Room 2140');
+  assert.equal(
+    f2140.notes,
+    'Check only. Fill if needed. Best done in the morning when the floor is empty.'
+  );
+  assert.equal(f2140.machines.length, 2);
+
+  // Tea starts empty
+  const teaCat = data.categories.find((c) => c.name === 'Tea');
+  assert.equal(data.items.filter((i) => i.categoryId === teaCat.id).length, 0);
+
+  // Machine preloads & unconfirmed flag
+  const f27 = data.locations.find((l) => l.name === '27');
+  assert.equal(f27.machines.length, 2);
+  assert.equal(f27.machines[0].confirmed, false);
+  assert.equal(f27.machines[0].tasks[0].minutes, 30);
+  assert.deepEqual(f27.machines[1].usedItemIds, ['item-compass-emblem']);
+
+  const f19 = data.locations.find((l) => l.name === '19');
+  assert.equal(f19.machines.length, 3);
+  assert.equal(f19.machines[0].tasks.length, 2); // twice-daily rinse + Friday brewer cleaning
+
+  const f18 = data.locations.find((l) => l.name === '18');
+  assert.equal(f18.machines.length, 0);
+
+  // No counts, levels, or dates preloaded -> 0 alerts
+  const alerts = computeAlerts(data, now);
+  assert.equal(alerts.totalCount, 0);
+  assert.equal(alerts.reserveLow.length, 0);
+
+  // Always bring on 13 & 14 NIO supplies, NOT on 2140
+  const f13 = data.locations.find((l) => l.name === '13');
+  const f14 = data.locations.find((l) => l.name === '14');
+  const milkPowder = data.items.find((i) => i.name === 'Milk Powder');
+
+  assert.equal(getLocationItemEntry(f13, milkPowder).alwaysBring, true);
+  assert.equal(getLocationItemEntry(f14, milkPowder).alwaysBring, true);
+  assert.equal(getLocationItemEntry(f2140, milkPowder).alwaysBring, false);
+
+  // Machine-only items hide when floor has no matching machine (e.g. 2100 only has Flavia)
+  const f2100 = data.locations.find((l) => l.name === '21 - Room 2100');
+  const catMap = buildCategoryMap(data.categories);
+  const co2 = data.items.find((i) => i.name === 'CO2 Tank');
+  const flavia = data.items.find((i) => i.name === 'Flavia Packets');
+  assert.equal(isItemEnabledOnLocation(f2100, co2, catMap), false);
+  assert.equal(isItemEnabledOnLocation(f2100, flavia, catMap), true);
+  assert.equal(isItemEnabledOnLocation(f19, co2, catMap), true);
+});
+
+test('Level tracking logic: Empty = OUT, 1/4 = LOW, 1/2 and Full = OK, null = uncounted', () => {
+  const now = localTime(2026, 12, 15);
+  const data = createInitialData(now);
+  const f27 = data.locations.find((l) => l.name === '27');
+  const pods = data.items.find((i) => i.name === 'Nespresso Pods');
+
+  assert.equal(pods.trackMode, 'level');
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'uncounted');
+
+  setLocationItemCount(data, f27.id, pods.id, 0, now); // Empty
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'out');
+
+  setLocationItemCount(data, f27.id, pods.id, 0.25, now); // 1/4
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'low');
+
+  setLocationItemCount(data, f27.id, pods.id, 0.5, now); // 1/2
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'ok');
+
+  setLocationItemCount(data, f27.id, pods.id, 1, now); // Full
+  assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'ok');
+});
+
+test('Milk half steps step by 0.5 cleanly', () => {
+  const now = localTime(2026, 12, 15);
+  const data = createInitialData(now);
+  const f27 = data.locations.find((l) => l.name === '27');
+  const whole = data.items.find((i) => i.name === 'Whole');
+
+  stepLocationItemCount(data, f27.id, whole.id, 1, now);
+  assert.equal(getLocationItemEntry(f27, whole).activeCount, 0.5);
+
+  stepLocationItemCount(data, f27.id, whole.id, 1, now);
+  assert.equal(getLocationItemEntry(f27, whole).activeCount, 1);
+
+  stepLocationItemCount(data, f27.id, whole.id, 1, now);
+  assert.equal(getLocationItemEntry(f27, whole).activeCount, 1.5);
+
+  stepLocationItemCount(data, f27.id, whole.id, -1, now);
+  assert.equal(getLocationItemEntry(f27, whole).activeCount, 1);
+});
+
+test('Active/Reserve bring math pulls from floor Reserve first, then Cart, and separates Reserve Low alerts', () => {
+  const tue = localTime(2026, 12, 15); // Tuesday
+  const fri = localTime(2026, 12, 18); // Friday
+  const data = createInitialData(tue);
+  const f27 = data.locations.find((l) => l.name === '27');
+  const whole = data.items.find((i) => i.name === 'Whole');
+
+  // Target 3 Active, 2 Reserve
+  setLocationItemConfig(data, f27.id, whole.id, {
+    activeTarget: 3,
+    activeLowAt: 1,
+    reserveEnabled: true,
+    reserveTarget: 2,
+    reserveLowAt: 1,
+  });
+  setLocationItemCount(data, f27.id, whole.id, 0, tue); // Out -> needs 3
+  setLocationReserveCount(data, f27.id, whole.id, 1, tue); // Reserve has 1 (low!)
+
+  const alerts = computeAlerts(data, tue);
+  // Active alerts only include Active Out (1), while Reserve low is separate (1)
+  assert.equal(alerts.out.length, 1);
+  assert.equal(alerts.totalCount, 1);
+  assert.equal(alerts.reserveLow.length, 1);
+  assert.equal(getReserveStockStatus(getLocationItemEntry(f27, whole), whole), 'low');
+
+  // On Tuesday: Morning brings 1 from Reserve + 2 from Cart; Friday reserve refill is hidden
+  const tueBring = computeBringList(data, tue);
+  const tueMorning = tueBring.groups.find((g) => g.id === 'morning');
+  const f27WholeLine = tueMorning.floors
+    .find((fl) => fl.location.id === f27.id)
+    .items.find((it) => it.item.id === whole.id);
+  assert.equal(f27WholeLine.fromReserve, 1);
+  assert.equal(f27WholeLine.fromCart, 2);
+  assert.equal(tueBring.groups.find((g) => g.id === 'friday_reserve'), undefined);
+
+  // On Friday: Friday reserve refill shows and requests 2 to refill Reserve back up after Active takes 1!
+  const friBring = computeBringList(data, fri);
+  const friReserve = friBring.groups.find((g) => g.id === 'friday_reserve');
+  assert.ok(friReserve);
+  const f27ResLine = friReserve.floors
+    .find((fl) => fl.location.id === f27.id)
+    .items.find((it) => it.item.id === whole.id);
+  assert.equal(f27ResLine.fromCart, 2);
+});
+
+test('Always Bring items appear on Bring List every day even without counts', () => {
+  const tue = localTime(2026, 12, 15);
+  const data = createInitialData(tue);
+  const bring = computeBringList(data, tue);
+
+  const midday = bring.groups.find((g) => g.id === 'midday');
+  const f13 = midday.floors.find((fl) => fl.location.id === 'loc-13');
+  const f14 = midday.floors.find((fl) => fl.location.id === 'loc-14');
+  const f2140 = midday.floors.find((fl) => fl.location.id === 'loc-21-2140');
+
+  assert.ok(f13 && f13.items.length > 0);
+  assert.ok(f14 && f14.items.length > 0);
+  assert.equal(f2140, undefined); // 2140 NIO supplies are counted normally, not Always Bring
+});
+
+test('machine task toggle and expiration fullness work cleanly', () => {
+  const morning = localTime(2026, 12, 15, 8, 0);
+  const data = createInitialData(morning);
+  const f19 = data.locations.find((l) => l.name === '19');
+  const dejong = f19.machines[0];
+  const rinseTask = dejong.tasks[0];
+
+  toggleMachineTask(data, f19.id, dejong.id, rinseTask.id, morning);
+  assert.equal(isMachineTaskDone(rinseTask, localTime(2026, 12, 15, 14, 0)), true);
+  assert.equal(isMachineTaskDone(rinseTask, localTime(2026, 12, 15, 20, 0)), false);
+
+  const f27 = data.locations.find((l) => l.name === '27');
+  const exp = addLocationExpiration(data, f27.id, 'item-whole-milk', '2026-12-19', 1, '1/2', morning);
+  assert.equal(exp.fullness, '1/2');
+});
+
+test('upgrading v1 saved data & restoring an old v1 backup file preserves all user data', () => {
+  const oldV1Backup = {
+    app: 'Pantry Route',
+    format: 'pantry-route-backup',
+    appVersion: '1.0.0',
+    dataVersion: 1,
+    exportedAt: '2026-12-10T15:00:00.000Z',
+    data: {
+      dataVersion: 1,
+      createdAt: '2026-12-07T15:00:00.000Z',
+      lastBackupAt: '2026-12-10T15:00:00.000Z',
+      settings: {
+        expiringSoonDays: 2,
+        alwaysShowWeeklyClean: false,
+      },
+      categories: [
+        { id: 'cat-milk', name: 'Milk', requiresEspresso: false },
+        { id: 'cat-espresso', name: 'Espresso beans', requiresEspresso: true },
+        { id: 'cat-tea', name: 'Tea', requiresEspresso: false },
+      ],
+      items: [
+        {
+          id: 'item-whole-milk',
+          name: 'Whole Milk',
+          categoryId: 'cat-milk',
+          unit: 'jugs',
+          tracksExpiration: true,
+          bringTiming: 'morning',
+          defaultTarget: 2,
+          defaultLowAt: 1,
+          isExample: true,
+        },
+        {
+          id: 'item-custom-tea',
+          name: 'Earl Grey',
+          categoryId: 'cat-tea',
+          unit: 'boxes',
+          tracksExpiration: false,
+          bringTiming: 'last_run',
+          defaultTarget: 2,
+          defaultLowAt: 1,
+          isExample: false,
+        },
+      ],
+      locations: [
+        {
+          id: 'loc-27',
+          kind: 'floor',
+          name: '27',
+          active: true,
+          inactiveNote: '',
+          needsCart: 'yes',
+          hasEspresso: true,
+          espressoBrand: 'La Colombe',
+          machineName: 'Super Espresso',
+          notes: 'Old note on 27',
+          notesUpdatedAt: '2026-12-08T10:00:00.000Z',
+          lastCheckedAt: '2026-12-08T10:05:00.000Z',
+          disabledItemIds: [],
+          inventory: {
+            'item-whole-milk': { count: 1, target: 4, lowAt: 1 },
+            'item-custom-tea': { count: 2, target: 2, lowAt: 1 },
+          },
+          expirations: [
+            { id: 'exp-1', itemId: 'item-whole-milk', date: '2026-12-17', qty: 2 },
+          ],
+        },
+        {
+          id: 'loc-21-2140',
+          kind: 'floor',
+          name: '21 - Room 2140',
+          active: true,
+          needsCart: 'no',
+          hasEspresso: true,
+          notes: '',
+          inventory: {},
+          expirations: [],
+        },
+      ],
+      cleaning: {
+        'loc-27': {
+          lastDailyDate: '2026-12-10',
+          lastDailyAt: '2026-12-10T14:00:00.000Z',
+        },
+      },
+      bringPickedUp: { 'loc-27::item-whole-milk': true },
+      contacts: [{ id: 'c-1', name: 'Sam Tech', role: 'Espresso', phone: '555-0199' }],
+    },
+  };
+
+  const validated = validateBackupPayload(oldV1Backup);
+  assert.equal(validated.valid, true);
+  const upgraded = validated.data;
+
+  assert.equal(upgraded.dataVersion, 2);
+  assert.equal(upgraded.settings.expiringSoonDays, 3);
+  assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
+
+  // Preserved user's custom tea item and upgraded old example Whole Milk -> Whole
+  assert.ok(upgraded.items.some((i) => i.name === 'Earl Grey'));
+  assert.ok(upgraded.items.some((i) => i.id === 'item-whole-milk' && i.name === 'Whole'));
+
+  // Preserved user's counts, targets, notes, expirations, cleaning, contacts
+  const f27 = upgraded.locations.find((l) => l.id === 'loc-27');
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, 1);
+  assert.equal(f27.inventory['item-whole-milk'].activeTarget, 4);
+  assert.equal(f27.inventory['item-custom-tea'].activeCount, 2);
+  assert.equal(f27.notes, 'Old note on 27');
+  assert.equal(f27.expirations[0].date, '2026-12-17');
+  assert.ok(f27.machines[0].notes.includes('Super Espresso'));
+  assert.equal(upgraded.cleaning['loc-27'].lastDailyDate, '2026-12-10');
+  assert.equal(upgraded.contacts[0].phone, '555-0199');
+
+  // Preloaded 2140 note filled in because old note was blank
+  const f2140 = upgraded.locations.find((l) => l.id === 'loc-21-2140');
+  assert.ok(f2140.notes.includes('Check only. Fill if needed.'));
+});

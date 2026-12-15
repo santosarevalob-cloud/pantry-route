@@ -6,6 +6,21 @@
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+
+export const WEEKDAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+export function getWeekdayName(dayIndex) {
+  return WEEKDAY_NAMES[Number(dayIndex)] || 'Friday';
+}
 
 /**
  * Formats a Date object as 'YYYY-MM-DD' in the device's local timezone.
@@ -180,6 +195,58 @@ export function isDailyCleanDone(cleaningEntry, now = new Date()) {
 export function isWeeklyCleanDone(cleaningEntry, now = new Date()) {
   if (!cleaningEntry || !cleaningEntry.lastWeeklyWeekKey) return false;
   return cleaningEntry.lastWeeklyWeekKey === getLocalWeekKey(now);
+}
+
+/**
+ * Checks whether a twice-daily (every 12 hours) task is still within its 12-hour window.
+ * @param {{ lastDoneAt?: string | null } | undefined} taskEntry
+ * @param {Date} [now]
+ * @returns {boolean}
+ */
+export function isTwiceDailyTaskDone(taskEntry, now = new Date()) {
+  if (!taskEntry || !taskEntry.lastDoneAt) return false;
+  const doneTime = new Date(taskEntry.lastDoneAt).getTime();
+  if (!Number.isFinite(doneTime)) return false;
+  const elapsed = now.getTime() - doneTime;
+  return elapsed >= 0 && elapsed < TWELVE_HOURS_MS;
+}
+
+/**
+ * Checks whether a repeating machine task is currently done according to its schedule.
+ * @param {{ schedule?: string, lastDoneDate?: string | null, lastDoneAt?: string | null, lastDoneWeekKey?: string | null }} task
+ * @param {Date} [now]
+ * @returns {boolean}
+ */
+export function isMachineTaskDone(task, now = new Date()) {
+  if (!task) return false;
+  if (task.schedule === 'twice_daily') {
+    return isTwiceDailyTaskDone(task, now);
+  }
+  if (task.schedule === 'weekly') {
+    return Boolean(task.lastDoneWeekKey && task.lastDoneWeekKey === getLocalWeekKey(now));
+  }
+  return Boolean(task.lastDoneDate && task.lastDoneDate === getLocalDateString(now));
+}
+
+/**
+ * Determines whether a repeating machine task should appear on Cleaning today.
+ * Daily and twice-daily tasks always appear; weekly tasks appear on their chosen weekday
+ * (or every day if `alwaysShowWeeklyClean` is enabled).
+ */
+export function shouldShowMachineTask(task, now = new Date(), alwaysShowWeeklyClean = false) {
+  if (!task) return false;
+  if (task.schedule === 'weekly') {
+    const targetDay = Number.isFinite(Number(task.weeklyDay)) ? Number(task.weeklyDay) : 5;
+    return Boolean(alwaysShowWeeklyClean) || now.getDay() === targetDay;
+  }
+  return true;
+}
+
+/**
+ * Friday reserve refill shows on Fridays, or every day if enabled in Settings.
+ */
+export function shouldShowFridayReserveRefill(now = new Date(), alwaysShowFridayReserve = false) {
+  return Boolean(alwaysShowFridayReserve) || isFriday(now);
 }
 
 /**

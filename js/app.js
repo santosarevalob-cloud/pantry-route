@@ -13,6 +13,8 @@ import {
   renderEditFloorScreen,
   renderManageFloorsScreen,
   renderManageItemsScreen,
+  renderManageMachineTypesScreen,
+  renderMoreScreen,
   renderSettingsScreen,
 } from './screens-manage.js';
 import {
@@ -65,9 +67,17 @@ async function refreshSafetyCopy() {
 function getTabForRoute(route) {
   if (route === 'home') return 'home';
   if (route === 'floors' || route.startsWith('floor:')) return 'floors';
-  if (route === 'alerts') return 'alerts';
   if (route === 'bring') return 'bring';
+  if (route === 'alerts') return 'alerts';
   if (route === 'cleaning') return 'cleaning';
+  if (
+    route === 'more' ||
+    route === 'contacts' ||
+    route === 'settings' ||
+    route.startsWith('settings-')
+  ) {
+    return 'more';
+  }
   return '';
 }
 
@@ -118,15 +128,16 @@ function renderBottomNav(now) {
   if (!navEl || !appState) return;
 
   const alerts = computeAlerts(appState, now);
-  const bring = computeBringList(appState);
+  const bring = computeBringList(appState, now);
   const activeTab = getTabForRoute(currentRoute);
 
   const tabs = [
     { id: 'home', label: 'Home', icon: ICONS.home, badge: 0, badgeClass: '' },
     { id: 'floors', label: 'Floors', icon: ICONS.floors, badge: 0, badgeClass: '' },
-    { id: 'alerts', label: 'Alerts', icon: ICONS.alerts, badge: alerts.totalCount, badgeClass: '' },
     { id: 'bring', label: 'Bring', icon: ICONS.bring, badge: bring.remainingLines, badgeClass: 'is-accent' },
-    { id: 'cleaning', label: 'Clean', icon: ICONS.clean, badge: 0, badgeClass: '' },
+    { id: 'alerts', label: 'Alerts', icon: ICONS.alerts, badge: alerts.totalCount, badgeClass: '' },
+    { id: 'cleaning', label: 'Cleaning', icon: ICONS.clean, badge: 0, badgeClass: '' },
+    { id: 'more', label: 'More', icon: ICONS.more, badge: 0, badgeClass: '' },
   ];
 
   navEl.innerHTML = `
@@ -182,12 +193,14 @@ function renderApp() {
       ...context,
       floorId: currentRoute.slice('floor:'.length),
     });
-  } else if (currentRoute === 'alerts') {
-    screen = renderAlertsScreen(context);
   } else if (currentRoute === 'bring') {
     screen = renderBringScreen(context);
+  } else if (currentRoute === 'alerts') {
+    screen = renderAlertsScreen(context);
   } else if (currentRoute === 'cleaning') {
     screen = renderCleaningScreen(context);
+  } else if (currentRoute === 'more') {
+    screen = renderMoreScreen(context);
   } else if (currentRoute === 'contacts') {
     screen = renderContactsScreen(context);
   } else if (currentRoute === 'settings') {
@@ -201,6 +214,8 @@ function renderApp() {
     });
   } else if (currentRoute === 'settings-items') {
     screen = renderManageItemsScreen(context);
+  } else if (currentRoute === 'settings-machine-types') {
+    screen = renderManageMachineTypesScreen(context);
   } else {
     currentRoute = 'home';
     screen = renderHomeScreen(context);
@@ -242,7 +257,6 @@ async function setupServiceWorker() {
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       runtimeStatus.swReady = true;
-      // Only reload when upgrading from an earlier active version (never on first install)
       if (hadController && !window.__pantryReloadingForUpdate) {
         window.__pantryReloadingForUpdate = true;
         window.location.reload();
@@ -292,7 +306,6 @@ async function init() {
     }
   });
 
-  // Recalculate alerts & daily/weekly rollovers when returning to the app
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       renderApp();
@@ -302,7 +315,6 @@ async function init() {
     }
   });
 
-  // Also check every 30 seconds if local midnight passed while open
   setInterval(() => {
     const nowDateStr = getLocalDateString(new Date());
     if (nowDateStr !== lastRenderedDateStr) {

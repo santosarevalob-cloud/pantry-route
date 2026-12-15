@@ -1,142 +1,336 @@
 import { DATA_VERSION } from './version.js';
 
 /**
- * Starter floors, categories, and clearly marked example items.
+ * Starter machine types, categories, items, and floors for Pantry Route v2.
  *
- * Notice that floors are stored inside a general `locations` array with
- * `kind: 'floor'`. This leaves room to add a Storage Room (`kind: 'storage'`)
- * in the future without breaking saved data.
+ * Notice floors live inside `locations` (`kind: 'floor'`) so a future
+ * Storage Room (`kind: 'storage'`) fits cleanly into the same data structure.
  */
 
 export const BRING_TIMINGS = [
   { id: 'morning', label: 'Morning' },
   { id: 'midday', label: 'Midday' },
   { id: 'last_run', label: 'Last run' },
+  { id: 'friday_reserve', label: 'Friday reserve refill' },
 ];
+
+export const LEVEL_STEPS = [
+  { value: 0, label: 'Empty' },
+  { value: 0.25, label: '1/4' },
+  { value: 0.5, label: '1/2' },
+  { value: 0.75, label: '3/4' },
+  { value: 1, label: 'Full' },
+];
+
+export const FULLNESS_OPTIONS = ['Full', '3/4', '1/2', '1/4'];
 
 export const DEFAULT_TARGET_COUNT = 2;
 export const DEFAULT_LOW_LEVEL = 1;
+export const DEFAULT_LEVEL_TARGET = 1;
+export const DEFAULT_LEVEL_LOW = 0.25;
+
+export const NIO_SUPPLY_ITEM_IDS = [
+  'item-powdered-milk',
+  'item-french-vanilla',
+  'item-chocolate',
+  'item-illy-regular',
+  'item-illy-decaf',
+  'item-la-colombe',
+  'item-compass-emblem',
+  'item-seattles-best-decaf',
+];
+
+export const ESPRESSO_BEAN_ITEM_IDS = [
+  'item-illy-regular',
+  'item-illy-decaf',
+  'item-la-colombe',
+  'item-compass-emblem',
+];
+
+export function createSeedMachineTypes() {
+  return [
+    {
+      id: 'mt-nespresso',
+      name: 'Nespresso',
+      defaultItemIds: ['item-nespresso-pods'],
+    },
+    {
+      id: 'mt-flavia',
+      name: 'Flavia',
+      defaultItemIds: ['item-flavia-packets'],
+    },
+    {
+      id: 'mt-nio',
+      name: 'NIO',
+      defaultItemIds: [...NIO_SUPPLY_ITEM_IDS],
+    },
+    {
+      id: 'mt-dejong',
+      name: 'De Jong Duke',
+      defaultItemIds: [...NIO_SUPPLY_ITEM_IDS],
+    },
+    {
+      id: 'mt-lacimbali',
+      name: 'La Cimbali',
+      defaultItemIds: [...ESPRESSO_BEAN_ITEM_IDS],
+    },
+    {
+      id: 'mt-ion',
+      name: 'Ion water machine',
+      defaultItemIds: ['item-co2-tank'],
+    },
+  ];
+}
 
 export function createSeedCategories() {
   return [
-    { id: 'cat-milk', name: 'Milk', requiresEspresso: false },
-    { id: 'cat-powders', name: 'Powders', requiresEspresso: false },
-    { id: 'cat-espresso', name: 'Espresso beans', requiresEspresso: true },
-    { id: 'cat-pods', name: 'Pods', requiresEspresso: false },
-    { id: 'cat-sugar', name: 'Sugar', requiresEspresso: false },
-    { id: 'cat-supplies', name: 'Supplies', requiresEspresso: false },
-    { id: 'cat-water', name: 'Water', requiresEspresso: false },
-    { id: 'cat-tea', name: 'Tea', requiresEspresso: false },
+    { id: 'cat-milk', name: 'Milk', requiresMachine: false, requiresEspresso: false },
+    { id: 'cat-powders', name: 'Powders', requiresMachine: true, requiresEspresso: false },
+    { id: 'cat-espresso', name: 'Espresso beans', requiresMachine: true, requiresEspresso: false },
+    { id: 'cat-ground-coffee', name: 'Ground coffee', requiresMachine: true, requiresEspresso: false },
+    { id: 'cat-pods', name: 'Pods', requiresMachine: true, requiresEspresso: false },
+    { id: 'cat-sugar', name: 'Sugar', requiresMachine: false, requiresEspresso: false },
+    { id: 'cat-supplies', name: 'Supplies', requiresMachine: false, requiresEspresso: false },
+    { id: 'cat-tableware', name: 'Tableware', requiresMachine: false, requiresEspresso: false },
+    { id: 'cat-water', name: 'Water', requiresMachine: true, requiresEspresso: false },
+    { id: 'cat-tea', name: 'Tea', requiresMachine: false, requiresEspresso: false },
   ];
 }
 
 export function createSeedItems() {
   return [
-    // Milk (tracks expiration, Morning)
+    // Milk (tracks expiration, Morning, Count with half steps)
     {
       id: 'item-whole-milk',
-      name: 'Whole Milk',
+      name: 'Whole',
       categoryId: 'cat-milk',
       unit: 'jugs',
+      trackMode: 'count',
+      allowHalfSteps: true,
       tracksExpiration: true,
+      requiresMachine: false,
       bringTiming: 'morning',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
+    },
+    {
+      id: 'item-2pct-milk',
+      name: '2%',
+      categoryId: 'cat-milk',
+      unit: 'jugs',
+      trackMode: 'count',
+      allowHalfSteps: true,
+      tracksExpiration: true,
+      requiresMachine: false,
+      bringTiming: 'morning',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
     },
     {
       id: 'item-oat-milk',
-      name: 'Oat Milk',
+      name: 'Silk Oat',
       categoryId: 'cat-milk',
       unit: 'cartons',
+      trackMode: 'count',
+      allowHalfSteps: true,
       tracksExpiration: true,
+      requiresMachine: false,
       bringTiming: 'morning',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-almond-milk',
-      name: 'Almond Milk',
+      name: 'Silk Almond',
       categoryId: 'cat-milk',
       unit: 'cartons',
+      trackMode: 'count',
+      allowHalfSteps: true,
       tracksExpiration: true,
+      requiresMachine: false,
       bringTiming: 'morning',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
+    },
+    {
+      id: 'item-soy-milk',
+      name: 'Silk Soy',
+      categoryId: 'cat-milk',
+      unit: 'cartons',
+      trackMode: 'count',
+      allowHalfSteps: true,
+      tracksExpiration: true,
+      requiresMachine: false,
+      bringTiming: 'morning',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
+    },
+    {
+      id: 'item-half-and-half',
+      name: 'Half & Half',
+      categoryId: 'cat-milk',
+      unit: 'cartons',
+      trackMode: 'count',
+      allowHalfSteps: true,
+      tracksExpiration: true,
+      requiresMachine: false,
+      bringTiming: 'morning',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
     },
 
     // Powders (Midday)
     {
       id: 'item-powdered-milk',
-      name: 'Powdered Milk',
+      name: 'Milk Powder',
       categoryId: 'cat-powders',
       unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-french-vanilla',
       name: 'French Vanilla',
       categoryId: 'cat-powders',
       unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
+    },
+    {
+      id: 'item-chocolate',
+      name: 'Chocolate',
+      categoryId: 'cat-powders',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: true,
+      bringTiming: 'midday',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
     },
 
-    // Espresso beans (Midday, auto-hidden if floor hasEspresso is false)
+    // Espresso beans (Midday)
     {
       id: 'item-illy-regular',
       name: 'Illy Regular',
       categoryId: 'cat-espresso',
       unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-illy-decaf',
       name: 'Illy Decaf',
       categoryId: 'cat-espresso',
       unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
+    },
+    {
+      id: 'item-la-colombe',
+      name: 'La Colombe',
+      categoryId: 'cat-espresso',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: true,
+      bringTiming: 'midday',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
+    },
+    {
+      id: 'item-compass-emblem',
+      name: 'Compass Emblem',
+      categoryId: 'cat-espresso',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: true,
+      bringTiming: 'midday',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
     },
 
-    // Pods (Midday)
+    // Ground coffee (Midday)
+    {
+      id: 'item-seattles-best-decaf',
+      name: "Seattle's Best Decaf",
+      categoryId: 'cat-ground-coffee',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: true,
+      bringTiming: 'midday',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
+    },
+
+    // Pods (Midday, Level)
     {
       id: 'item-nespresso-pods',
       name: 'Nespresso Pods',
       categoryId: 'cat-pods',
       unit: 'boxes',
+      trackMode: 'level',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
-      defaultTarget: 2,
-      defaultLowAt: 1,
-      isExample: true,
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
     },
     {
-      id: 'item-other-pods',
-      name: 'Other Pods',
+      id: 'item-flavia-packets',
+      name: 'Flavia Packets',
       categoryId: 'cat-pods',
       unit: 'boxes',
+      trackMode: 'level',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
-      defaultTarget: 2,
-      defaultLowAt: 1,
-      isExample: true,
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
     },
 
     // Sugar (Last run)
@@ -145,33 +339,42 @@ export function createSeedItems() {
       name: 'White Sugar',
       categoryId: 'cat-sugar',
       unit: 'boxes',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: false,
       bringTiming: 'last_run',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-splenda',
       name: 'Splenda',
       categoryId: 'cat-sugar',
       unit: 'boxes',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: false,
       bringTiming: 'last_run',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-raw-sugar',
       name: 'Raw Sugar',
       categoryId: 'cat-sugar',
       unit: 'boxes',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: false,
       bringTiming: 'last_run',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
 
     // Supplies (Last run)
@@ -180,33 +383,128 @@ export function createSeedItems() {
       name: 'Stirrers',
       categoryId: 'cat-supplies',
       unit: 'boxes',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: false,
       bringTiming: 'last_run',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-cups',
       name: 'Cups',
       categoryId: 'cat-supplies',
       unit: 'sleeves',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: false,
       bringTiming: 'last_run',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
     {
       id: 'item-lids',
       name: 'Lids',
       categoryId: 'cat-supplies',
       unit: 'sleeves',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: false,
       bringTiming: 'last_run',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
+    },
+    {
+      id: 'item-sleeves',
+      name: 'Sleeves',
+      categoryId: 'cat-supplies',
+      unit: 'sleeves',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'last_run',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
+    },
+
+    // Tableware (Midday, Level)
+    {
+      id: 'item-plates',
+      name: 'Plates',
+      categoryId: 'cat-tableware',
+      unit: 'packs',
+      trackMode: 'level',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'midday',
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
+    },
+    {
+      id: 'item-bowls',
+      name: 'Bowls',
+      categoryId: 'cat-tableware',
+      unit: 'packs',
+      trackMode: 'level',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'midday',
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
+    },
+    {
+      id: 'item-forks',
+      name: 'Forks',
+      categoryId: 'cat-tableware',
+      unit: 'boxes',
+      trackMode: 'level',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'midday',
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
+    },
+    {
+      id: 'item-knives',
+      name: 'Knives',
+      categoryId: 'cat-tableware',
+      unit: 'boxes',
+      trackMode: 'level',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'midday',
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
+    },
+    {
+      id: 'item-spoons',
+      name: 'Spoons',
+      categoryId: 'cat-tableware',
+      unit: 'boxes',
+      trackMode: 'level',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'midday',
+      defaultTarget: 1,
+      defaultLowAt: 0.25,
+      isExample: false,
     },
 
     // Water (Midday)
@@ -215,19 +513,297 @@ export function createSeedItems() {
       name: 'CO2 Tank',
       categoryId: 'cat-water',
       unit: 'tanks',
+      trackMode: 'count',
+      allowHalfSteps: false,
       tracksExpiration: false,
+      requiresMachine: true,
       bringTiming: 'midday',
       defaultTarget: 2,
       defaultLowAt: 1,
-      isExample: true,
+      isExample: false,
     },
   ];
 }
 
+export function createMachine({
+  id,
+  name,
+  typeId,
+  confirmed = false,
+  notes = '',
+  milkLevelPct = null,
+  milkExpirationDate = null,
+  usedItemIds = [],
+  tasks = [],
+}) {
+  return {
+    id,
+    name,
+    typeId,
+    confirmed,
+    notes,
+    milkLevelPct,
+    milkExpirationDate,
+    usedItemIds: [...usedItemIds],
+    tasks: tasks.map((t) => ({
+      id: t.id,
+      name: t.name,
+      schedule: t.schedule || 'daily',
+      weeklyDay: Number.isFinite(Number(t.weeklyDay)) ? Number(t.weeklyDay) : 5,
+      minutes: Number.isFinite(Number(t.minutes)) && Number(t.minutes) > 0 ? Math.floor(Number(t.minutes)) : null,
+      lastDoneAt: t.lastDoneAt || null,
+      lastDoneDate: t.lastDoneDate || null,
+      lastDoneWeekKey: t.lastDoneWeekKey || null,
+      prevDoneAt: t.prevDoneAt || null,
+      prevDoneDate: t.prevDoneDate || null,
+      prevDoneWeekKey: t.prevDoneWeekKey || null,
+    })),
+  };
+}
+
+function makeDeJongMachine(id) {
+  return createMachine({
+    id,
+    name: 'De Jong Duke',
+    typeId: 'mt-dejong',
+    confirmed: false,
+    usedItemIds: [...NIO_SUPPLY_ITEM_IDS],
+    tasks: [
+      {
+        id: `${id}-rinse`,
+        name: 'Daily rinse',
+        schedule: 'twice_daily',
+        weeklyDay: 5,
+        minutes: null,
+      },
+      {
+        id: `${id}-brewer`,
+        name: 'Brewer cleaning',
+        schedule: 'weekly',
+        weeklyDay: 5,
+        minutes: null,
+      },
+    ],
+  });
+}
+
+function makeAlwaysBringNioInventory() {
+  const inv = {};
+  for (const itemId of NIO_SUPPLY_ITEM_IDS) {
+    inv[itemId] = {
+      activeCount: null,
+      activeTarget: DEFAULT_TARGET_COUNT,
+      activeLowAt: DEFAULT_LOW_LEVEL,
+      reserveEnabled: false,
+      reserveCount: null,
+      reserveTarget: DEFAULT_TARGET_COUNT,
+      reserveLowAt: DEFAULT_LOW_LEVEL,
+      alwaysBring: true,
+      alwaysBringQty: 1,
+    };
+  }
+  return inv;
+}
+
 /**
- * Builds a fresh floor/location entry with every item starting uncounted (null).
- * @param {object} options
+ * Returns preloaded v2 machines, notes, and inventory flags for known starter floor IDs.
+ * Used both for fresh v2 installs and when upgrading v1 floors that have no machines yet.
  */
+export function getStarterFloorPresets(locId) {
+  switch (locId) {
+    case 'loc-27':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-27-1',
+            name: 'Nespresso',
+            typeId: 'mt-nespresso',
+            confirmed: false,
+            usedItemIds: ['item-nespresso-pods'],
+            tasks: [
+              {
+                id: 'mach-27-1-clean',
+                name: 'Daily cleaning',
+                schedule: 'daily',
+                weeklyDay: 5,
+                minutes: 30,
+              },
+            ],
+          }),
+          createMachine({
+            id: 'mach-27-2',
+            name: 'Coffee machine',
+            typeId: 'mt-lacimbali',
+            confirmed: false,
+            usedItemIds: ['item-compass-emblem'],
+            tasks: [],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-28':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-28-1',
+            name: 'La Cimbali',
+            typeId: 'mt-lacimbali',
+            confirmed: false,
+            usedItemIds: [...ESPRESSO_BEAN_ITEM_IDS],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-21-2100':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-2100-1',
+            name: 'Flavia',
+            typeId: 'mt-flavia',
+            confirmed: false,
+            usedItemIds: ['item-flavia-packets'],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-21-2130':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-2130-1',
+            name: 'Flavia',
+            typeId: 'mt-flavia',
+            confirmed: false,
+            usedItemIds: ['item-flavia-packets'],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-21-2140':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-2140-1',
+            name: 'Flavia',
+            typeId: 'mt-flavia',
+            confirmed: false,
+            usedItemIds: ['item-flavia-packets'],
+          }),
+          createMachine({
+            id: 'mach-2140-2',
+            name: 'NIO',
+            typeId: 'mt-nio',
+            confirmed: false,
+            usedItemIds: [...NIO_SUPPLY_ITEM_IDS],
+          }),
+        ],
+        notes: 'Check only. Fill if needed. Best done in the morning when the floor is empty.',
+        inventory: {},
+      };
+    case 'loc-19':
+      return {
+        machines: [
+          makeDeJongMachine('mach-19-1'),
+          createMachine({
+            id: 'mach-19-2',
+            name: 'Nespresso',
+            typeId: 'mt-nespresso',
+            confirmed: false,
+            usedItemIds: ['item-nespresso-pods'],
+          }),
+          createMachine({
+            id: 'mach-19-3',
+            name: 'Ion water machine',
+            typeId: 'mt-ion',
+            confirmed: false,
+            usedItemIds: ['item-co2-tank'],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-17':
+      return {
+        machines: [
+          makeDeJongMachine('mach-17-1'),
+          createMachine({
+            id: 'mach-17-2',
+            name: 'Flavia',
+            typeId: 'mt-flavia',
+            confirmed: false,
+            usedItemIds: ['item-flavia-packets'],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-16':
+      return {
+        machines: [
+          makeDeJongMachine('mach-16-1'),
+          createMachine({
+            id: 'mach-16-2',
+            name: 'Flavia',
+            typeId: 'mt-flavia',
+            confirmed: false,
+            usedItemIds: ['item-flavia-packets'],
+          }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-14':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-14-1',
+            name: 'NIO',
+            typeId: 'mt-nio',
+            confirmed: false,
+            usedItemIds: [...NIO_SUPPLY_ITEM_IDS],
+          }),
+          createMachine({
+            id: 'mach-14-2',
+            name: 'Flavia',
+            typeId: 'mt-flavia',
+            confirmed: false,
+            usedItemIds: ['item-flavia-packets'],
+          }),
+        ],
+        notes: '',
+        inventory: makeAlwaysBringNioInventory(),
+      };
+    case 'loc-13':
+      return {
+        machines: [
+          createMachine({
+            id: 'mach-13-1',
+            name: 'NIO',
+            typeId: 'mt-nio',
+            confirmed: false,
+            usedItemIds: [...NIO_SUPPLY_ITEM_IDS],
+          }),
+          createMachine({
+            id: 'mach-13-2',
+            name: 'Nespresso',
+            typeId: 'mt-nespresso',
+            confirmed: false,
+            usedItemIds: ['item-nespresso-pods'],
+          }),
+        ],
+        notes: '',
+        inventory: makeAlwaysBringNioInventory(),
+      };
+    default:
+      return { machines: [], notes: '', inventory: {} };
+  }
+}
+
 export function createLocation({
   id,
   name,
@@ -235,9 +811,9 @@ export function createLocation({
   active = true,
   inactiveNote = '',
   needsCart = 'unsure',
-  hasEspresso = true,
-  espressoBrand = '',
-  machineName = '',
+  machines = [],
+  notes = '',
+  inventory = {},
 }) {
   return {
     id,
@@ -246,14 +822,12 @@ export function createLocation({
     active,
     inactiveNote,
     needsCart,
-    hasEspresso,
-    espressoBrand,
-    machineName,
-    notes: '',
+    notes,
     notesUpdatedAt: null,
     lastCheckedAt: null,
     disabledItemIds: [],
-    inventory: {},
+    machines,
+    inventory,
     expirations: [],
   };
 }
@@ -274,7 +848,15 @@ export function createSeedLocations() {
     { id: 'loc-13', name: '13', active: true },
   ];
 
-  return starterFloors.map((floor) => createLocation(floor));
+  return starterFloors.map((floor) => {
+    const preset = getStarterFloorPresets(floor.id);
+    return createLocation({
+      ...floor,
+      machines: preset.machines,
+      notes: preset.notes,
+      inventory: preset.inventory,
+    });
+  });
 }
 
 export function createInitialData(now = new Date()) {
@@ -283,9 +865,11 @@ export function createInitialData(now = new Date()) {
     createdAt: now.toISOString(),
     lastBackupAt: null,
     settings: {
-      expiringSoonDays: 2,
+      expiringSoonDays: 3,
       alwaysShowWeeklyClean: false,
+      alwaysShowFridayReserve: false,
     },
+    machineTypes: createSeedMachineTypes(),
     categories: createSeedCategories(),
     items: createSeedItems(),
     locations: createSeedLocations(),

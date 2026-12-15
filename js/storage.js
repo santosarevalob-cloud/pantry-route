@@ -2,10 +2,18 @@ import { APP_VERSION, DATA_VERSION } from './version.js';
 import { getLocalDateString } from './dates.js';
 import {
   BRING_TIMINGS,
+  DEFAULT_LEVEL_LOW,
+  DEFAULT_LEVEL_TARGET,
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
+  NIO_SUPPLY_ITEM_IDS,
   createInitialData,
   createLocation,
+  createMachine,
+  createSeedCategories,
+  createSeedItems,
+  createSeedMachineTypes,
+  getStarterFloorPresets,
 } from './seed-data.js';
 
 const DB_NAME = 'PantryRouteDB';
@@ -19,27 +27,268 @@ const LS_SAFETY_KEY = 'pantry_route_restore_safety_v1';
 
 const VALID_TIMINGS = new Set(BRING_TIMINGS.map((t) => t.id));
 const VALID_CART_VALUES = new Set(['yes', 'no', 'unsure']);
+const VALID_SCHEDULES = new Set(['daily', 'twice_daily', 'weekly']);
 
 function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+function normalizeNullableNumber(val, isLevel = false, allowHalf = false) {
+  if (val === null || val === undefined || val === '') return null;
+  const parsed = Number(val);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  if (isLevel) return Math.round(Math.min(1, parsed) * 4) / 4;
+  if (allowHalf) return Math.round(parsed * 2) / 2;
+  return Math.floor(parsed);
+}
+
 /**
- * Upgrades and cleans saved data from any older DATA_VERSION to the current format.
- * Future changes to the data shape should add a step here (e.g. if (version < 2) { ... }).
- * @param {any} raw
+ * Upgrades v1 (or earlier) saved data into the v2 shape without losing
+ * any user-entered counts, expiration dates, floors, items, notes, cleaning logs,
+ * or contacts.
+ */
+function upgradeFromV1ToV2(input) {
+  const seedCats = createSeedCategories();
+  const seedItems = createSeedItems();
+  const seedItemById = new Map(seedItems.map((it) => [it.id, it]));
+  const nioSet = new Set(NIO_SUPPLY_ITEM_IDS);
+
+  // 1. Settings: update old default expiringSoonDays (2 -> 3) unless customized
+  if (!input.settings || typeof input.settings !== 'object') {
+    input.settings = {};
+  }
+  if (input.settings.expiringSoonDays === 2 || input.settings.expiringSoonDays === undefined) {
+    input.settings.expiringSoonDays = 3;
+  }
+  if (input.settings.alwaysShowFridayReserve === undefined) {
+    input.settings.alwaysShowFridayReserve = false;
+  }
+
+  // 2. Machine types
+  if (!Array.isArray(input.machineTypes) || input.machineTypes.length === 0) {
+    input.machineTypes = createSeedMachineTypes();
+  }
+
+  // 3. Categories: keep existing, update machine-required flags, add missing v2 categories
+  const existingCats = Array.isArray(input.categories) ? input.categories : [];
+  const existingCatIds = new Set(existingCats.map((c) => c.id));
+  const machineReqCats = new Set(['cat-powders', 'cat-espresso', 'cat-ground-coffee', 'cat-pods', 'cat-water']);
+
+  for (const cat of existingCats) {
+    if (cat.requiresMachine === undefined) {
+      cat.requiresMachine = machineReqCats.has(cat.id) || Boolean(cat.requiresEspresso);
+    }
+  }
+  for (const seedCat of seedCats) {
+    if (!existingCatIds.has(seedCat.id)) {
+      existingCats.push(seedCat);
+    }
+  }
+  input.categories = existingCats;
+
+  // 4. Items: preserve custom/edited items, upgrade unmodified v1 starter items, add new v2 items
+  const existingItems = Array.isArray(input.items) ? input.items : [];
+  let remappedOtherPodsToFlavia = false;
+
+  const upgradedItems = existingItems.map((it) => {
+    // If the user left "Other Pods" as an unedited v1 example, map it to Flavia Packets
+    if (it.id === 'item-other-pods' && it.isExample === true) {
+      remappedOtherPodsToFlavia = true;
+      return { ...seedItemById.get('item-flavia-packets') };
+    }
+
+    const seedMatch = seedItemById.get(it.id);
+    if (seedMatch && it.isExample === true) {
+      return {
+        ...seedMatch,
+        defaultTarget: Number.isFinite(Number(it.defaultTarget))
+          ? Number(it.defaultTarget)
+          : seedMatch.defaultTarget,
+        defaultLowAt: Number.isFinite(Number(it.defaultLowAt))
+          ? Number(it.defaultLowAt)
+          : seedMatch.defaultLowAt,
+      };
+    }
+
+    // Custom or already-edited v1 item: preserve name/unit/category intact
+    const isMilkCat = it.categoryId === 'cat-milk' || Boolean(it.tracksExpiration);
+    return {
+      ...it,
+      trackMode: it.trackMode === 'level' ? 'level' : 'count',
+      allowHalfSteps: it.allowHalfSteps !== undefined ? Boolean(it.allowHalfSteps) : isMilkCat,
+      requiresMachine:
+        it.requiresMachine !== undefined ? Boolean(it.requiresMachine) : machineReqCats.has(it.categoryId),
+    };
+  });
+
+  const presentItemIds = new Set(upgradedItems.map((it) => it.id));
+  for (const seedItem of seedItems) {
+    if (!presentItemIds.has(seedItem.id)) {
+      upgradedItems.push(seedItem);
+    }
+  }
+  input.items = upgradedItems;
+
+  const itemById = new Map(upgradedItems.map((it) => [it.id, it]));
+
+  // 5. Locations: preserve user floors, counts, expirations, notes; attach v2 machines & inventory shape
+  if (Array.isArray(input.locations)) {
+    input.locations = input.locations.map((loc) => {
+      const nextLoc = { ...loc };
+
+      // Remap item-other-pods -> item-flavia-packets if we converted that example item
+      if (remappedOtherPodsToFlavia) {
+        if (Array.isArray(nextLoc.disabledItemIds)) {
+          nextLoc.disabledItemIds = nextLoc.disabledItemIds.map((id) =>
+            id === 'item-other-pods' ? 'item-flavia-packets' : id
+          );
+        }
+        if (nextLoc.inventory && nextLoc.inventory['item-other-pods'] && !nextLoc.inventory['item-flavia-packets']) {
+          nextLoc.inventory['item-flavia-packets'] = nextLoc.inventory['item-other-pods'];
+          delete nextLoc.inventory['item-other-pods'];
+        }
+        if (Array.isArray(nextLoc.expirations)) {
+          nextLoc.expirations = nextLoc.expirations.map((e) =>
+            e.itemId === 'item-other-pods' ? { ...e, itemId: 'item-flavia-packets' } : e
+          );
+        }
+      }
+
+      // Convert v1 inventory { count, target, lowAt } -> v2 Active + Reserve + AlwaysBring
+      const convertedInv = {};
+      if (nextLoc.inventory && typeof nextLoc.inventory === 'object') {
+        for (const [itemId, entry] of Object.entries(nextLoc.inventory)) {
+          if (!entry || typeof entry !== 'object') continue;
+          const itemDef = itemById.get(itemId);
+          const isLevel = itemDef?.trackMode === 'level';
+          const allowHalf = Boolean(itemDef?.allowHalfSteps) && !isLevel;
+
+          const activeCount = normalizeNullableNumber(
+            entry.activeCount !== undefined ? entry.activeCount : entry.count,
+            isLevel,
+            allowHalf
+          );
+          const activeTarget = Number.isFinite(Number(entry.activeTarget ?? entry.target))
+            ? Number(entry.activeTarget ?? entry.target)
+            : isLevel
+            ? DEFAULT_LEVEL_TARGET
+            : DEFAULT_TARGET_COUNT;
+          const activeLowAt = Number.isFinite(Number(entry.activeLowAt ?? entry.lowAt))
+            ? Number(entry.activeLowAt ?? entry.lowAt)
+            : isLevel
+            ? DEFAULT_LEVEL_LOW
+            : DEFAULT_LOW_LEVEL;
+
+          convertedInv[itemId] = {
+            activeCount,
+            activeTarget,
+            activeLowAt,
+            reserveEnabled: Boolean(entry.reserveEnabled),
+            reserveCount: normalizeNullableNumber(entry.reserveCount, isLevel, allowHalf),
+            reserveTarget: Number.isFinite(Number(entry.reserveTarget))
+              ? Number(entry.reserveTarget)
+              : isLevel
+              ? DEFAULT_LEVEL_TARGET
+              : DEFAULT_TARGET_COUNT,
+            reserveLowAt: Number.isFinite(Number(entry.reserveLowAt))
+              ? Number(entry.reserveLowAt)
+              : isLevel
+              ? DEFAULT_LEVEL_LOW
+              : DEFAULT_LOW_LEVEL,
+            alwaysBring: Boolean(entry.alwaysBring),
+            alwaysBringQty: Number.isFinite(Number(entry.alwaysBringQty)) ? Number(entry.alwaysBringQty) : 1,
+          };
+        }
+      }
+
+      // Attach starter machines if floor has no machines array yet
+      if (!Array.isArray(nextLoc.machines)) {
+        const preset = getStarterFloorPresets(nextLoc.id);
+        let machines = preset.machines.map((m) => createMachine(m));
+
+        // Respect explicit v1 hasEspresso === false if user turned off espresso on that floor
+        if (loc.hasEspresso === false) {
+          machines = machines.filter(
+            (m) => m.typeId !== 'mt-lacimbali' && m.typeId !== 'mt-dejong' && m.typeId !== 'mt-nio'
+          );
+        }
+
+        // Preserve any v1 machineName or espressoBrand text the user had already typed
+        const v1MachineName = typeof loc.machineName === 'string' ? loc.machineName.trim() : '';
+        const v1Brand = typeof loc.espressoBrand === 'string' ? loc.espressoBrand.trim() : '';
+        if (v1MachineName || v1Brand) {
+          if (machines.length > 0) {
+            const noteLine = [v1MachineName && `Machine: ${v1MachineName}`, v1Brand && `Brand: ${v1Brand}`]
+              .filter(Boolean)
+              .join(' • ');
+            machines[0].notes = machines[0].notes ? `${machines[0].notes}\n${noteLine}` : noteLine;
+            machines[0].confirmed = true;
+          } else {
+            machines.push(
+              createMachine({
+                id: `mach-v1-${nextLoc.id}`,
+                name: v1MachineName || 'Coffee machine',
+                typeId: 'mt-lacimbali',
+                confirmed: true,
+                notes: v1Brand ? `Brand: ${v1Brand}` : '',
+                usedItemIds: [],
+              })
+            );
+          }
+        }
+
+        nextLoc.machines = machines;
+
+        // Preload floor 2140 note only if user didn't already write notes there
+        if ((!nextLoc.notes || !nextLoc.notes.trim()) && preset.notes) {
+          nextLoc.notes = preset.notes;
+        }
+
+        // Apply Always Bring on 13 & 14 for uncounted NIO supplies
+        if (nextLoc.id === 'loc-13' || nextLoc.id === 'loc-14') {
+          for (const itemId of nioSet) {
+            const existingSlot = convertedInv[itemId];
+            if (!existingSlot) {
+              convertedInv[itemId] = {
+                activeCount: null,
+                activeTarget: DEFAULT_TARGET_COUNT,
+                activeLowAt: DEFAULT_LOW_LEVEL,
+                reserveEnabled: false,
+                reserveCount: null,
+                reserveTarget: DEFAULT_TARGET_COUNT,
+                reserveLowAt: DEFAULT_LOW_LEVEL,
+                alwaysBring: true,
+                alwaysBringQty: 1,
+              };
+            } else if (existingSlot.activeCount === null) {
+              existingSlot.alwaysBring = true;
+            }
+          }
+        }
+      }
+
+      nextLoc.inventory = convertedInv;
+      return nextLoc;
+    });
+  }
+
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v2.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
     return createInitialData();
   }
 
-  const input = deepClone(raw);
+  let input = deepClone(raw);
   const version = Number.isFinite(Number(input.dataVersion)) ? Number(input.dataVersion) : 1;
 
-  // Example future migration hook:
-  // if (version < 2) { ...upgrade fields from v1 to v2... }
-  void version;
+  if (version < 2) {
+    input = upgradeFromV1ToV2(input);
+  }
 
   const base = createInitialData();
 
@@ -47,12 +296,25 @@ export function migrateData(raw) {
     ? Math.max(0, Math.floor(Number(input.settings.expiringSoonDays)))
     : base.settings.expiringSoonDays;
 
+  const machineTypes = Array.isArray(input.machineTypes)
+    ? input.machineTypes
+        .filter((mt) => mt && typeof mt.id === 'string' && typeof mt.name === 'string')
+        .map((mt) => ({
+          id: mt.id,
+          name: mt.name.trim() || 'Machine',
+          defaultItemIds: Array.isArray(mt.defaultItemIds)
+            ? mt.defaultItemIds.filter((id) => typeof id === 'string')
+            : [],
+        }))
+    : base.machineTypes;
+
   const categories = Array.isArray(input.categories)
     ? input.categories
         .filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string')
         .map((c) => ({
           id: c.id,
           name: c.name.trim() || 'Category',
+          requiresMachine: Boolean(c.requiresMachine || c.requiresEspresso),
           requiresEspresso: Boolean(c.requiresEspresso),
         }))
     : base.categories;
@@ -60,27 +322,95 @@ export function migrateData(raw) {
   const items = Array.isArray(input.items)
     ? input.items
         .filter((it) => it && typeof it.id === 'string' && typeof it.name === 'string')
-        .map((it) => ({
-          id: it.id,
-          name: it.name.trim() || 'Item',
-          categoryId: typeof it.categoryId === 'string' ? it.categoryId : (categories[0]?.id || 'cat-supplies'),
-          unit: typeof it.unit === 'string' ? it.unit.trim() : 'units',
-          tracksExpiration: Boolean(it.tracksExpiration),
-          bringTiming: VALID_TIMINGS.has(it.bringTiming) ? it.bringTiming : 'midday',
-          defaultTarget: Number.isFinite(Number(it.defaultTarget))
-            ? Math.max(0, Math.floor(Number(it.defaultTarget)))
-            : DEFAULT_TARGET_COUNT,
-          defaultLowAt: Number.isFinite(Number(it.defaultLowAt))
-            ? Math.max(0, Math.floor(Number(it.defaultLowAt)))
-            : DEFAULT_LOW_LEVEL,
-          isExample: Boolean(it.isExample),
-        }))
+        .map((it) => {
+          const trackMode = it.trackMode === 'level' ? 'level' : 'count';
+          return {
+            id: it.id,
+            name: it.name.trim() || 'Item',
+            categoryId:
+              typeof it.categoryId === 'string'
+                ? it.categoryId
+                : categories[0]?.id || 'cat-supplies',
+            unit: typeof it.unit === 'string' ? it.unit.trim() : 'units',
+            trackMode,
+            allowHalfSteps: trackMode === 'count' && Boolean(it.allowHalfSteps),
+            tracksExpiration: Boolean(it.tracksExpiration),
+            requiresMachine: Boolean(it.requiresMachine),
+            bringTiming: VALID_TIMINGS.has(it.bringTiming) ? it.bringTiming : 'midday',
+            defaultTarget: Number.isFinite(Number(it.defaultTarget))
+              ? Math.max(0, Number(it.defaultTarget))
+              : trackMode === 'level'
+              ? DEFAULT_LEVEL_TARGET
+              : DEFAULT_TARGET_COUNT,
+            defaultLowAt: Number.isFinite(Number(it.defaultLowAt))
+              ? Math.max(0, Number(it.defaultLowAt))
+              : trackMode === 'level'
+              ? DEFAULT_LEVEL_LOW
+              : DEFAULT_LOW_LEVEL,
+            isExample: Boolean(it.isExample),
+          };
+        })
     : base.items;
+
+  const itemMap = new Map(items.map((it) => [it.id, it]));
 
   const locations = Array.isArray(input.locations)
     ? input.locations
         .filter((loc) => loc && typeof loc.id === 'string' && typeof loc.name === 'string')
         .map((loc) => {
+          const machines = Array.isArray(loc.machines)
+            ? loc.machines
+                .filter((m) => m && typeof m.id === 'string' && typeof m.name === 'string')
+                .map((m) =>
+                  createMachine({
+                    id: m.id,
+                    name: m.name.trim() || 'Machine',
+                    typeId: typeof m.typeId === 'string' ? m.typeId : machineTypes[0]?.id || 'mt-nespresso',
+                    confirmed: Boolean(m.confirmed),
+                    notes: typeof m.notes === 'string' ? m.notes : '',
+                    milkLevelPct:
+                      m.milkLevelPct !== null &&
+                      m.milkLevelPct !== undefined &&
+                      m.milkLevelPct !== '' &&
+                      Number.isFinite(Number(m.milkLevelPct))
+                        ? Math.min(100, Math.max(0, Math.round(Number(m.milkLevelPct))))
+                        : null,
+                    milkExpirationDate:
+                      typeof m.milkExpirationDate === 'string' && m.milkExpirationDate.trim()
+                        ? m.milkExpirationDate.trim()
+                        : null,
+                    usedItemIds: Array.isArray(m.usedItemIds)
+                      ? m.usedItemIds.filter((id) => typeof id === 'string')
+                      : [],
+                    tasks: Array.isArray(m.tasks)
+                      ? m.tasks
+                          .filter((t) => t && typeof t.id === 'string' && typeof t.name === 'string')
+                          .map((t) => ({
+                            id: t.id,
+                            name: t.name.trim() || 'Task',
+                            schedule: VALID_SCHEDULES.has(t.schedule) ? t.schedule : 'daily',
+                            weeklyDay: Number.isFinite(Number(t.weeklyDay))
+                              ? Math.min(6, Math.max(0, Math.floor(Number(t.weeklyDay))))
+                              : 5,
+                            minutes:
+                              t.minutes !== null &&
+                              t.minutes !== undefined &&
+                              Number.isFinite(Number(t.minutes)) &&
+                              Number(t.minutes) > 0
+                                ? Math.floor(Number(t.minutes))
+                                : null,
+                            lastDoneAt: typeof t.lastDoneAt === 'string' ? t.lastDoneAt : null,
+                            lastDoneDate: typeof t.lastDoneDate === 'string' ? t.lastDoneDate : null,
+                            lastDoneWeekKey: typeof t.lastDoneWeekKey === 'string' ? t.lastDoneWeekKey : null,
+                            prevDoneAt: typeof t.prevDoneAt === 'string' ? t.prevDoneAt : null,
+                            prevDoneDate: typeof t.prevDoneDate === 'string' ? t.prevDoneDate : null,
+                            prevDoneWeekKey: typeof t.prevDoneWeekKey === 'string' ? t.prevDoneWeekKey : null,
+                          }))
+                      : [],
+                  })
+                )
+            : [];
+
           const fresh = createLocation({
             id: loc.id,
             name: loc.name.trim() || 'Floor',
@@ -88,12 +418,10 @@ export function migrateData(raw) {
             active: loc.active !== undefined ? Boolean(loc.active) : true,
             inactiveNote: typeof loc.inactiveNote === 'string' ? loc.inactiveNote : '',
             needsCart: VALID_CART_VALUES.has(loc.needsCart) ? loc.needsCart : 'unsure',
-            hasEspresso: loc.hasEspresso !== undefined ? Boolean(loc.hasEspresso) : true,
-            espressoBrand: typeof loc.espressoBrand === 'string' ? loc.espressoBrand : '',
-            machineName: typeof loc.machineName === 'string' ? loc.machineName : '',
+            machines,
+            notes: typeof loc.notes === 'string' ? loc.notes : '',
           });
 
-          fresh.notes = typeof loc.notes === 'string' ? loc.notes : '';
           fresh.notesUpdatedAt = typeof loc.notesUpdatedAt === 'string' ? loc.notesUpdatedAt : null;
           fresh.lastCheckedAt = typeof loc.lastCheckedAt === 'string' ? loc.lastCheckedAt : null;
           fresh.disabledItemIds = Array.isArray(loc.disabledItemIds)
@@ -103,29 +431,55 @@ export function migrateData(raw) {
           if (loc.inventory && typeof loc.inventory === 'object') {
             for (const [itemId, entry] of Object.entries(loc.inventory)) {
               if (!entry || typeof entry !== 'object') continue;
-              let count = null;
-              if (entry.count !== null && entry.count !== undefined && entry.count !== '') {
-                const parsed = Math.floor(Number(entry.count));
-                if (Number.isFinite(parsed) && parsed >= 0) count = parsed;
-              }
-              const target = Number.isFinite(Number(entry.target))
-                ? Math.max(0, Math.floor(Number(entry.target)))
-                : DEFAULT_TARGET_COUNT;
-              const lowAt = Number.isFinite(Number(entry.lowAt))
-                ? Math.max(0, Math.floor(Number(entry.lowAt)))
-                : DEFAULT_LOW_LEVEL;
-              fresh.inventory[itemId] = { count, target, lowAt };
+              const itemDef = itemMap.get(itemId);
+              const isLevel = itemDef?.trackMode === 'level';
+              const allowHalf = Boolean(itemDef?.allowHalfSteps) && !isLevel;
+
+              const activeCount = normalizeNullableNumber(
+                entry.activeCount !== undefined ? entry.activeCount : entry.count,
+                isLevel,
+                allowHalf
+              );
+              const reserveCount = normalizeNullableNumber(entry.reserveCount, isLevel, allowHalf);
+              const fallbackTarget = isLevel ? DEFAULT_LEVEL_TARGET : DEFAULT_TARGET_COUNT;
+              const fallbackLow = isLevel ? DEFAULT_LEVEL_LOW : DEFAULT_LOW_LEVEL;
+
+              fresh.inventory[itemId] = {
+                activeCount,
+                activeTarget: Number.isFinite(Number(entry.activeTarget ?? entry.target))
+                  ? Math.max(0, Number(entry.activeTarget ?? entry.target))
+                  : fallbackTarget,
+                activeLowAt: Number.isFinite(Number(entry.activeLowAt ?? entry.lowAt))
+                  ? Math.max(0, Number(entry.activeLowAt ?? entry.lowAt))
+                  : fallbackLow,
+                reserveEnabled: Boolean(entry.reserveEnabled) || reserveCount !== null,
+                reserveCount,
+                reserveTarget: Number.isFinite(Number(entry.reserveTarget))
+                  ? Math.max(0, Number(entry.reserveTarget))
+                  : fallbackTarget,
+                reserveLowAt: Number.isFinite(Number(entry.reserveLowAt))
+                  ? Math.max(0, Number(entry.reserveLowAt))
+                  : fallbackLow,
+                alwaysBring: Boolean(entry.alwaysBring),
+                alwaysBringQty:
+                  Number.isFinite(Number(entry.alwaysBringQty)) && Number(entry.alwaysBringQty) > 0
+                    ? Number(entry.alwaysBringQty)
+                    : 1,
+              };
             }
           }
 
           if (Array.isArray(loc.expirations)) {
             fresh.expirations = loc.expirations
-              .filter((e) => e && typeof e.id === 'string' && typeof e.itemId === 'string' && typeof e.date === 'string')
+              .filter(
+                (e) => e && typeof e.id === 'string' && typeof e.itemId === 'string' && typeof e.date === 'string'
+              )
               .map((e) => ({
                 id: e.id,
                 itemId: e.itemId,
                 date: e.date,
                 qty: Number.isFinite(Number(e.qty)) && Number(e.qty) > 0 ? Math.floor(Number(e.qty)) : null,
+                fullness: typeof e.fullness === 'string' && e.fullness.trim() ? e.fullness.trim() : null,
                 createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
               }))
               .sort((a, b) => a.date.localeCompare(b.date));
@@ -169,7 +523,9 @@ export function migrateData(raw) {
     settings: {
       expiringSoonDays,
       alwaysShowWeeklyClean: Boolean(input.settings?.alwaysShowWeeklyClean),
+      alwaysShowFridayReserve: Boolean(input.settings?.alwaysShowFridayReserve),
     },
+    machineTypes,
     categories,
     items,
     locations,
@@ -262,10 +618,6 @@ function deleteLocalMirror(lsKey) {
   }
 }
 
-/**
- * Loads saved data from IndexedDB (primary) or localStorage mirror,
- * initializing defaults on first run and migrating any older dataVersion.
- */
 export async function loadAppState() {
   let raw;
   try {
@@ -291,9 +643,6 @@ export async function loadAppState() {
   return migrated;
 }
 
-/**
- * Saves the app state to both IndexedDB and the localStorage mirror.
- */
 export async function saveAppState(data) {
   const clean = migrateData(data);
   writeLocalMirror(LS_PRIMARY_KEY, clean);
@@ -305,9 +654,6 @@ export async function saveAppState(data) {
   return clean;
 }
 
-/**
- * Asks the browser (especially iOS Safari) not to clear offline storage automatically.
- */
 export async function requestPersistentStorage() {
   if (typeof navigator === 'undefined' || !navigator.storage) {
     return { supported: false, persisted: false };
@@ -326,9 +672,6 @@ export async function requestPersistentStorage() {
   }
 }
 
-/**
- * Creates a single self-contained JSON backup payload.
- */
 export function buildBackupPayload(data, now = new Date()) {
   return {
     app: 'Pantry Route',
@@ -340,10 +683,6 @@ export function buildBackupPayload(data, now = new Date()) {
   };
 }
 
-/**
- * Strictly checks that an uploaded file is a valid Pantry Route backup.
- * Returns { valid: true, data, summary, exportedAt, appVersion } or { valid: false, error }.
- */
 export function validateBackupPayload(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { valid: false, error: 'That file does not contain valid backup data.' };
@@ -404,10 +743,6 @@ export function validateBackupPayload(parsed) {
   };
 }
 
-/**
- * Opens the iPhone Share Sheet ("Save to Files") for the backup JSON file,
- * falling back to a direct browser download if sharing files isn't supported.
- */
 export async function shareOrDownloadBackup(data, now = new Date()) {
   const payload = buildBackupPayload(data, now);
   const jsonText = JSON.stringify(payload, null, 2);
@@ -427,7 +762,6 @@ export async function shareOrDownloadBackup(data, now = new Date()) {
       if (err && err.name === 'AbortError') {
         return { ok: false, cancelled: true, filename };
       }
-      // Other errors (like unsupported file sharing on desktop) fall through to download.
     }
   }
 
@@ -447,9 +781,6 @@ export async function shareOrDownloadBackup(data, now = new Date()) {
   return { ok: true, method: 'download', filename };
 }
 
-/**
- * Saves a temporary safety copy before Restore replaces current data.
- */
 export async function saveRestoreSafetyCopy(currentData, now = new Date()) {
   const snapshot = {
     savedAt: now.toISOString(),
