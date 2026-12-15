@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v22'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v23'
 );
 
 const MIME_TYPES = {
@@ -348,6 +348,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#sm-done').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-nespresso-pods"]')?.textContent?.includes('1/4 Low')`));
 
+    // Verify all 6 real cut-out milk carton images loaded cleanly at non-zero width
+    await waitFor(() =>
+      cdp.eval(`(() => {
+        const imgs = Array.from(document.querySelectorAll('.milk-photo-img'));
+        return imgs.length === 6 && imgs.every(img => img.complete && img.naturalWidth > 0);
+      })()`)
+    );
+
     await checkLayoutNoClipping(cdp, 'Floor 27 375x667 Light');
     await saveScreenshot(cdp, '03-floor27-375-light.png');
 
@@ -379,7 +387,7 @@ async function runTests() {
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.2.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.3.0'`));
 
     // Backup -> Mutate -> Restore test
     await cdp.eval(`document.querySelector('#btn-backup-now').click()`);
@@ -429,16 +437,22 @@ async function runTests() {
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
+    await waitFor(() =>
+      cdp.eval(`(() => {
+        const imgs = Array.from(document.querySelectorAll('.milk-photo-img'));
+        return imgs.length === 6 && imgs.every(img => img.complete && img.naturalWidth > 0);
+      })()`)
+    );
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
     await saveScreenshot(cdp, '06-floor27-430-dark.png');
 
-    // Update test (2.2.0 -> 2.2.1) preserves saved data
+    // Update test (2.3.0 -> 2.3.1) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.2.0';", "const APP_VERSION = '2.2.1';");
+    swText = swText.replace("const APP_VERSION = '2.3.0';", "const APP_VERSION = '2.3.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.2.0';", "export const APP_VERSION = '2.2.1';");
+    verText = verText.replace("export const APP_VERSION = '2.3.0';", "export const APP_VERSION = '2.3.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -446,14 +460,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.2.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.3.1'`),
       12000,
-      'App did not update to Version 2.2.1'
+      'App did not update to Version 2.3.1'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
-    console.log('All v2.2.0 E2E checks passed (375px Light, 430px Dark, Clean Home, Milk Pictures + Menu, Half-Full Snooze, 3 PM reset, Backup/Restore, Close/Reopen, Update 2.2.0 -> 2.2.1)!');
+    console.log('All v2.3.0 E2E checks passed (Real milk cutouts on Light & Dark, Milk Menu, Half-Full Snooze, 3 PM reset, Backup/Restore, Close/Reopen, Update 2.3.0 -> 2.3.1)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

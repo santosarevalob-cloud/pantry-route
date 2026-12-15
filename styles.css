@@ -1423,8 +1423,8 @@ a {
 
 .milk-tile {
   position: relative;
-  min-height: 112px;
-  padding: 24px 6px 8px;
+  min-height: 118px;
+  padding: 26px 6px 8px;
   border-radius: 16px;
   border: 1.5px solid var(--border);
   background: var(--surface);
@@ -1434,6 +1434,16 @@ a {
   align-items: center;
   justify-content: center;
   gap: 4px;
+}
+
+.milk-photo-img {
+  display: block;
+  max-width: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.18));
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .milk-tile:active {
