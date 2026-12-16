@@ -520,7 +520,7 @@ async function runTests() {
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.5.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.5.1'`));
     const noMachineTypesBtn = await cdp.eval(`document.querySelector('#btn-go-machine-types') === null`);
     assert.equal(noMachineTypesBtn, true, 'Expected Edit Machine Types removed from Settings');
 
@@ -606,13 +606,13 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
     await saveScreenshot(cdp, '06-floor27-430-dark.png');
 
-    // Update test (2.5.0 -> 2.5.1) preserves saved data
+    // Update test (2.5.1 -> 2.5.2) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.5.0';", "const APP_VERSION = '2.5.1';");
+    swText = swText.replace("const APP_VERSION = '2.5.1';", "const APP_VERSION = '2.5.2';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.5.0';", "export const APP_VERSION = '2.5.1';");
+    verText = verText.replace("export const APP_VERSION = '2.5.1';", "export const APP_VERSION = '2.5.2';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -620,14 +620,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.5.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.5.2'`),
       12000,
-      'App did not update to Version 2.5.1'
+      'App did not update to Version 2.5.2'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
-    console.log('All v2.5.0 E2E checks passed (Skim 2130, Coconut 2140, 12/24 date formats, Espresso Last-Run 13-14 & Weekly 16-19, Quick Log v2, Close/Reopen, Update 2.5.0 -> 2.5.1)!');
+    console.log('All v2.5.1 E2E checks passed (Skim 2130, Coconut 2140, 12/24 dates, Leading floor + needs wording, Espresso Last-Run 13-14 & Weekly 16-19, Update 2.5.1 -> 2.5.2)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

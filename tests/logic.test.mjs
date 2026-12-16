@@ -860,4 +860,14 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   }
   assert.equal(getFloorFinishCheck(data, f13.id, tueMorning, 'morning').needsWarning, false);
   assert.equal(getFloorFinishCheck(data, f13.id, tueMorning, 'finishing').needsWarning, true);
+
+  // Leading floor number & "needs" wording: "14 needs co2" and "floor 14 needs co2 tank" flag Next run (never Checked stocked!)
+  f14.enabledItemIds.push('item-co2-tank');
+  const bareCo2 = applyQuickLogCommand(data, '14 needs co2', tueMorning);
+  assert.equal(bareCo2.ok, true);
+  assert.equal(f14.inventory['item-co2-tank'].checkStatus, 'next');
+
+  const floorCo2 = applyQuickLogCommand(data, 'floor 14 needs co2 tank now', tueMorning);
+  assert.equal(floorCo2.ok, true);
+  assert.equal(f14.inventory['item-co2-tank'].checkStatus, 'now');
 });

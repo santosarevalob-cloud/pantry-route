@@ -1947,6 +1947,12 @@ function findFloorInQuickText(locations, rawText, expDateHit = null) {
     return { location: numMap.get(startMatch[1]), matchedText: startMatch[1] };
   }
 
+  // 5. Bare leading floor number >= 10 (e.g. "14 needs co2", "27 oat milk", "2140 soy milk")
+  const bareLeadMatch = /^\s*(\d{1,4})\b/.exec(cleanedForFloor);
+  if (bareLeadMatch && Number(bareLeadMatch[1]) >= 10 && numMap.has(bareLeadMatch[1])) {
+    return { location: numMap.get(bareLeadMatch[1]), matchedText: bareLeadMatch[1] };
+  }
+
   return null;
 }
 
@@ -2076,7 +2082,7 @@ function findItemInQuickText(items, rawText) {
 }
 
 function detectUrgencyInText(lower) {
-  if (/\b(?:needed\s+now|need\s+.+\s+now|now|urgent|asap|out\s+of|out|empty|none|gone)\b/.test(lower)) {
+  if (/\b(?:needed\s+now|needs?\s+.+\s+now|now|urgent|asap|out\s+of|out|empty|none|gone)\b/.test(lower)) {
     return 'now';
   }
   if (/\b(?:can\s+wait|later|whenever)\b/.test(lower)) {
@@ -2146,7 +2152,7 @@ function splitQuickLogClauses(rawText, now = new Date(), items = []) {
     const startsAsContinuation =
       /^(?:it'?s|its|it|that|this|which|expires?|exp\.?|expiring|full|half|1\/2|1\/4|3\/4|\d{1,3}%)\b/.test(pLower);
     const hasActionVerb =
-      /\b(?:remind|reminder|note|todo|fruit|morning|last\s*run|finishing|deep\s*clean|need|needed|out\s+of|replaced|added|tossed|threw|removed|restocked|checked)\b/.test(
+      /\b(?:remind|reminder|note|todo|fruit|morning|last\s*run|finishing|deep\s*clean|needs?|needed|needing|out\s+of|replaced|added|tossed|threw|removed|restocked|checked)\b/.test(
         pLower
       );
 
@@ -2220,7 +2226,7 @@ function processSingleQuickClause(
 
   // 2. Fruit check phrasing
   if (/\bfruit\b/.test(lower)) {
-    if (/\b(?:need|needed|low|out|empty|bring|missing|bad)\b/.test(lower)) {
+    if (/\b(?:needs?|needed|needing|low|out|empty|bring|missing|bad)\b/.test(lower)) {
       const priority = detectUrgencyInText(lower);
       const rem = addFloorReminder(data, location.id, 'Check / restock fruit', priority, now);
       return {
@@ -2318,7 +2324,9 @@ function processSingleQuickClause(
       );
     const hasCheckOkVerb = /\b(?:ok|fine|good|checked)\b/.test(normLower);
     const hasOwnNeedPhrase =
-      /\b(?:need|needed|low|half|running\s+low|bring|wait|later)\b/.test(normLower) &&
+      /\b(?:needs?|needed|needing|low(?:\s+on)?|half|running\s+low|running\s+out|missing|short(?:\s+on)?|almost\s+out|bring|wait|later)\b/.test(
+        normLower
+      ) &&
       !isReplaceVerb &&
       !isAddVerb;
 
@@ -2577,11 +2585,11 @@ function processSingleQuickClause(
     }
   }
 
-  // 6. Fallback: if user typed "need X", save cleanly as a floor Reminder
-  if (/\b(?:need|needed|bring|low|out|missing)\b/.test(normLower)) {
+  // 6. Fallback: if user typed "need/needs X", save cleanly as a floor Reminder
+  if (/\b(?:needs?|needed|needing|bring|low(?:\s+on)?|out|missing|running\s+out)\b/.test(normLower)) {
     const priority = detectUrgencyInText(normLower);
     let remText = stripFloorFromNote(
-      text.replace(/\b(?:i\s+need|we\s+need|need|needed)\b/i, ''),
+      text.replace(/\b(?:i\s+need|we\s+need|needs?|needed|needing)\b/i, ''),
       floorHit.matchedText
     )
       .replace(/\b(?:needed\s+now|can\s+wait|next\s+run|now|urgent|asap)\b/gi, ' ')
@@ -2673,12 +2681,12 @@ export function applyQuickLogCommand(
   for (let i = 0; i < clauses.length; i++) {
     const cLow = clauses[i].toLowerCase();
     const startsGroup =
-      /\b(?:need|needed)\b/.test(cLow) &&
+      /\b(?:needs?|needed)\b/.test(cLow) &&
       !/\b(?:now|urgent|asap|can\s+wait|later|whenever)\b/.test(cLow);
     if (!startsGroup) continue;
     for (let k = i + 1; k < clauses.length; k++) {
       const kLow = clauses[k].toLowerCase();
-      if (/\b(?:replaced|added|filled|tossed|threw|remind|morning|last\s*run|need|needed)\b/.test(kLow)) {
+      if (/\b(?:replaced|added|filled|tossed|threw|remind|morning|last\s*run|needs?|needed)\b/.test(kLow)) {
         break;
       }
       if (/\b(?:needed\s+now|now|urgent|asap)\b/.test(kLow)) {
