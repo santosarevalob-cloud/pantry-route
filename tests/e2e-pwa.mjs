@@ -320,9 +320,27 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Home 375x667 Light');
     await saveScreenshot(cdp, '01-home-375-light.png');
 
-    // Start Walk -> jumps to Floor 27 (Milk Picture Grid, Reminders, Color-Coded Supplies, Generic Cleaning & Fruit Check)
+    // Start Walk -> jumps to Floor 27 (Inline Quick Log without floor #, Confirm guard, Milk Grid, Reminders, Supplies, Fruit Check)
     await cdp.eval(`document.querySelector('#btn-home-start-route').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27'`));
+
+    // Verify Floor 27 inline Quick Log works without saying floor # AND triggers confirmation modal for large qty (e.g. 12)
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="floor-quick-log"]') !== null`));
+    await cdp.eval(`(() => {
+      const inp = document.querySelector('#floor-qlog-input');
+      inp.value = 'added 12 oak milk';
+      document.querySelector('#floor-qlog-send').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#confirm-yes') !== null`));
+    await cdp.eval(`document.querySelector('#confirm-yes').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-oat-milk"] .milk-tile-badge')?.textContent?.includes('Full')`));
+    await cdp.eval(`document.querySelector('#floor-qlog-input').value = '';`);
+    // Reset Floor 27 Oat Milk back cleanly via Undo toast before Continuing Floor 27 timer tests
+    const undoVisible = await cdp.eval(`document.querySelector('.toast-action-btn') !== null`);
+    if (undoVisible) {
+      await cdp.eval(`document.querySelector('.toast-action-btn').click()`);
+      await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-oat-milk"] .milk-tile-badge')?.textContent?.trim() === '—'`));
+    }
 
     // Verify no specific machine names/drawer on Floor 27, and start generic 30m clean timer + toggle fruit check
     const hasMachinesDrawer = await cdp.eval(`document.querySelector('#btn-toggle-machines') !== null`);
@@ -461,11 +479,11 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Cleaning 375x667 Light');
     await saveScreenshot(cdp, '04c-cleaning-375-light.png');
 
-    // Verify Settings is v2.4.1, Edit Machine Types removed, and overdue Backup Reminder shows ONLY in Settings (never on Home)
+    // Verify Settings is v2.4.2, Edit Machine Types removed, and overdue Backup Reminder shows ONLY in Settings (never on Home)
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.1'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.2'`));
     const noMachineTypesBtn = await cdp.eval(`document.querySelector('#btn-go-machine-types') === null`);
     assert.equal(noMachineTypesBtn, true, 'Expected Edit Machine Types removed from Settings');
 
@@ -551,13 +569,13 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
     await saveScreenshot(cdp, '06-floor27-430-dark.png');
 
-    // Update test (2.4.1 -> 2.4.2) preserves saved data
+    // Update test (2.4.2 -> 2.4.3) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.4.1';", "const APP_VERSION = '2.4.2';");
+    swText = swText.replace("const APP_VERSION = '2.4.2';", "const APP_VERSION = '2.4.3';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.4.1';", "export const APP_VERSION = '2.4.2';");
+    verText = verText.replace("export const APP_VERSION = '2.4.2';", "export const APP_VERSION = '2.4.3';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -565,14 +583,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.2'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.3'`),
       12000,
-      'App did not update to Version 2.4.2'
+      'App did not update to Version 2.4.3'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
-    console.log('All v2.4.1 E2E checks passed (Quick Log natural dates/fullness, Backup alert in Settings, Fruit check 27/28, Color Checklist Hierarchy, Floor Reminders, Generic Cleaning, Milk Picture Grid, Close/Reopen, Update 2.4.1 -> 2.4.2)!');
+    console.log('All v2.4.2 E2E checks passed (Quick Log v2 multi-item/typos/floor-bar/confirm, Fruit check 27/28, Color Checklist Hierarchy, Reminders, Generic Cleaning, Milk Picture Grid, Close/Reopen, Update 2.4.2 -> 2.4.3)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

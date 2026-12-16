@@ -1825,6 +1825,23 @@ a {
   margin-top: 2px;
 }
 
+.floor-quick-log {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.floor-quick-log .quick-log-input {
+  min-height: 42px;
+  padding: 8px 10px;
+}
+
+.quick-log-chip-row,
 .quick-log-examples {
   display: flex;
   flex-wrap: wrap;

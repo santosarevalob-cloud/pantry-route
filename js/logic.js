@@ -1963,8 +1963,61 @@ function findFloorInQuickText(locations, rawText, expDateHit = null) {
   return null;
 }
 
+const QUICK_DICTATION_REPLACEMENTS = [
+  [/\boak\s+milk\b/gi, 'oat milk'],
+  [/\balmon\s+milk\b/gi, 'almond milk'],
+  [/\b(?:soil|soya)\s+milk\b/gi, 'soy milk'],
+  [/\b(?:hole|whloe)\s+milk\b/gi, 'whole milk'],
+  [/\b(?:two|to|too|2)\s+percent\b/gi, '2% milk'],
+  [/\bhalf\s+(?:in|n|and\s+a)\s+half\b/gi, 'half and half'],
+  [/\bnesse?pres+o\b/gi, 'nespresso'],
+  [/\bsplend[ae]r\b/gi, 'splenda'],
+  [/\bflavo(?:r|ur)\s+(?:packets|pods)\b/gi, 'flavia packets'],
+  [/\bstir\s+sticks\b/gi, 'stirrers'],
+  [/\bsee\s+oh?\s*2\b/gi, 'co2'],
+];
+
+const QUICK_FUZZY_STOPWORDS = new Set([
+  'need', 'needed', 'needs', 'want', 'with', 'from', 'that', 'this', 'have', 'there',
+  'here', 'expires', 'expire', 'expired', 'expiring', 'today', 'tomorrow', 'days',
+  'floor', 'room', 'check', 'checked', 'done', 'full', 'half', 'empty', 'good', 'fine',
+  'wait', 'later', 'next', 'urgent', 'asap', 'milk', 'clean', 'cleaned', 'fruit',
+  'morning', 'finishing', 'weekly', 'deep', 'toss', 'tossed', 'throw', 'threw',
+  'dump', 'dumped', 'remove', 'removed', 'clear', 'cleared', 'trash', 'trashed',
+  'replace', 'replaced', 'fill', 'filled', 'refill', 'refilled', 'restock',
+  'restocked', 'added', 'brought', 'remind', 'reminder', 'note', 'todo', 'honey',
+  'banana', 'basket', 'counter', 'cabinet', 'sink', 'water', 'trash', 'bags',
+]);
+
+function normalizeDictationText(raw) {
+  let out = String(raw || '').toLowerCase().replace(/['’]/g, '');
+  for (const [re, rep] of QUICK_DICTATION_REPLACEMENTS) {
+    out = out.replace(re, rep);
+  }
+  return out.replace(/\bwhole\s+floor\b/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function levenshteinDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  const prev = new Array(n + 1);
+  const cur = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      cur[j] = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= n; j++) prev[j] = cur[j];
+  }
+  return prev[n];
+}
+
 function findItemInQuickText(items, rawText) {
-  const lower = String(rawText || '').toLowerCase().replace(/['’]/g, '').replace(/\bwhole\s+floor\b/g, ' ');
+  const lower = normalizeDictationText(rawText);
   const candidates = [];
 
   for (const item of items || []) {
@@ -1975,18 +2028,59 @@ function findItemInQuickText(items, rawText) {
     for (const a of aliases) names.add(a);
 
     for (const alias of names) {
-      candidates.push({ item, alias, len: alias.length });
+      candidates.push({ item, alias: alias.trim(), len: alias.trim().length });
     }
   }
 
   candidates.sort((a, b) => b.len - a.len);
 
+  // 1. Exact alias regex match (longest first)
   for (const cand of candidates) {
-    const escaped = escapeRegExp(cand.alias.trim());
+    const escaped = escapeRegExp(cand.alias);
     const re = new RegExp(`(?:^|[^a-z0-9%])${escaped}(?:$|[^a-z0-9%])`, 'i');
     if (re.test(` ${lower} `)) {
-      return { item: cand.item, matchedAlias: cand.alias.trim() };
+      return { item: cand.item, matchedAlias: cand.alias, fuzzy: false, normalizedText: lower };
     }
+  }
+
+  // 2. Typo-tolerant (fuzzy) fallback across 1-word & 2-word non-stopword windows
+  const tokens = lower.replace(/[^a-z0-9%\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const windows = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].length >= 4 && !QUICK_FUZZY_STOPWORDS.has(tokens[i]) && !/\d/.test(tokens[i])) {
+      windows.push(tokens[i]);
+    }
+    if (i + 1 < tokens.length) {
+      const w2 = `${tokens[i]} ${tokens[i + 1]}`;
+      if (w2.length >= 6 && !/\d/.test(w2)) windows.push(w2);
+    }
+  }
+
+  let bestScore = Infinity;
+  let bestMatch = null;
+  let tiedDifferentItem = false;
+
+  for (const win of windows) {
+    for (const cand of candidates) {
+      if (cand.alias.length < 4) continue;
+      if (Math.abs(win.length - cand.alias.length) > 2) continue;
+      const maxAllowed = cand.alias.length >= 7 ? 2 : 1;
+      const dist = levenshteinDistance(win, cand.alias);
+      if (dist <= maxAllowed) {
+        const rel = dist / cand.alias.length;
+        if (rel < bestScore - 1e-6) {
+          bestScore = rel;
+          bestMatch = { item: cand.item, matchedAlias: win, fuzzy: true, normalizedText: lower };
+          tiedDifferentItem = false;
+        } else if (Math.abs(rel - bestScore) < 1e-6 && bestMatch && bestMatch.item.id !== cand.item.id) {
+          tiedDifferentItem = true;
+        }
+      }
+    }
+  }
+
+  if (bestMatch && !tiedDifferentItem) {
+    return bestMatch;
   }
 
   return null;
@@ -2002,24 +2096,25 @@ function detectUrgencyInText(lower) {
   return 'next';
 }
 
-function parseExplicitQuantityBeforeItem(lower, matchedAlias, floorMatchedText) {
-  const idx = lower.indexOf(matchedAlias);
+function parseExplicitQuantityBeforeItem(normLower, matchedAlias, floorMatchedText) {
+  const idx = normLower.indexOf(matchedAlias);
   if (idx <= 0) return null;
-  let before = lower.slice(0, idx);
+  let before = normLower.slice(0, idx);
   if (floorMatchedText) {
-    before = before.replace(floorMatchedText.toLowerCase(), ' ');
+    before = before.replace(new RegExp(escapeRegExp(floorMatchedText.toLowerCase()), 'ig'), ' ');
   }
   before = before.replace(/\b2\s*%/g, ' ').replace(/\b2\s+percent\b/g, ' ');
   if (/\b(?:half|1\/2)\s*$/.test(before.trim())) return 0.5;
   const qtyMatch = /\b(\d+(?:\.\d+)?)\s*$/.exec(before.trim());
   if (qtyMatch) {
     const num = Number(qtyMatch[1]);
-    if (Number.isFinite(num) && num >= 0 && num <= 20) return num;
+    if (Number.isFinite(num) && num >= 0 && num <= 99) return num;
   }
   return null;
 }
 
 function stripFloorFromNote(text, floorMatchedText) {
+  if (!floorMatchedText) return String(text || '').trim();
   const escaped = escapeRegExp(floorMatchedText.replace(/^(?:in|on|at|to|for|floor|fl|room)\s+/i, ''));
   return String(text || '')
     .replace(new RegExp(`\\b(?:in|on|at|to|for|floor|fl|room)\\s+${escaped}(?:st|nd|rd|th)?\\b`, 'ig'), ' ')
@@ -2028,25 +2123,72 @@ function stripFloorFromNote(text, floorMatchedText) {
     .trim();
 }
 
-/**
- * Parses natural phrases typed into the Home Quick Log box (100% offline),
- * applies the matching pantry update, stores an undoable snapshot in `data.quickLog`,
- * and returns `{ ok, message, entry }`.
- */
-export function applyQuickLogCommand(data, rawText, now = new Date()) {
-  const text = String(rawText || '').trim();
-  if (!text) {
-    return {
-      ok: false,
-      message: 'Type a quick note first — e.g. "replaced whole milk in 27" or "added oat milk to 16".',
-    };
+function splitQuickLogClauses(rawText, now = new Date(), items = []) {
+  let prep = String(rawText || '').trim();
+  // Protect "half and half" & month-day commas ("Jan 12, 2027") from clause splitting
+  prep = prep
+    .replace(/\bhalf\s+(?:and\s+a|and|&|n)\s+half\b/gi, '__HALF_N_HALF__')
+    .replace(
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2}(?:st|nd|rd|th)?)\s*,\s*(\d{2,4})\b/gi,
+      '$1 $2 $3'
+    );
+
+  const rawParts = prep
+    .split(/\s*(?:[,;\n]+|\band\b|\.(?!\d))\s*/i)
+    .map((p) => p.replace(/__HALF_N_HALF__/g, 'half and half').trim())
+    .filter(Boolean);
+
+  if (rawParts.length <= 1) {
+    return [rawText.trim()];
   }
 
-  if (!Array.isArray(data.quickLog)) data.quickLog = [];
+  // Merge continuation clauses (like "and it expires January 12 2027" or "it's half full") back onto the prior clause
+  const merged = [];
+  for (const part of rawParts) {
+    const pLower = part.toLowerCase();
+    const hasOwnItem = Boolean(findItemInQuickText(items, part));
+    const startsAsContinuation =
+      /^(?:it'?s|its|it|that|this|which|expires?|exp\.?|expiring|full|half|1\/2|1\/4|3\/4|\d{1,3}%)\b/.test(pLower);
+    const hasActionVerb =
+      /\b(?:remind|reminder|note|todo|fruit|morning|last\s*run|finishing|deep\s*clean|need|needed|out\s+of|replaced|added|tossed|threw|removed|restocked|checked)\b/.test(
+        pLower
+      );
 
+    if (
+      merged.length > 0 &&
+      !hasOwnItem &&
+      (startsAsContinuation || (Boolean(parseNaturalExpirationDate(part, now)) && !hasActionVerb))
+    ) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]}, ${part}`;
+    } else {
+      merged.push(part);
+    }
+  }
+
+  return merged;
+}
+
+function processSingleQuickClause(
+  data,
+  clauseText,
+  now,
+  { contextLocation = null, contextAction = null, forceLargeQty = false } = {}
+) {
+  const text = String(clauseText || '').trim();
   const lower = text.toLowerCase();
+  const normLower = normalizeDictationText(text);
   const expDateHit = parseNaturalExpirationDate(text, now);
-  const floorHit = findFloorInQuickText(data.locations, text, expDateHit);
+  const explicitFloorHit = findFloorInQuickText(data.locations, text, expDateHit);
+  const floorHit = explicitFloorHit || (contextLocation ? { location: contextLocation, matchedText: '' } : null);
+
+  // Floor-only opener like "floor 2140" -> update shared context floor without mutating data
+  if (explicitFloorHit) {
+    const stripped = stripFloorFromNote(text, explicitFloorHit.matchedText).replace(/[^a-z0-9]/gi, '');
+    if (!stripped) {
+      return { ok: true, isFloorContextOnly: true, location: explicitFloorHit.location };
+    }
+  }
+
   if (!floorHit) {
     return {
       ok: false,
@@ -2057,24 +2199,7 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
   const location = floorHit.location;
   const locTitle = formatLocationTitle(location);
 
-  function pushLogEntry(reply, undoSnapshot, locationId) {
-    const logEntry = {
-      id: generateId('qlog'),
-      text,
-      reply,
-      locationId,
-      createdAt: now.toISOString(),
-      undoSnapshot,
-      undone: false,
-    };
-    data.quickLog.unshift(logEntry);
-    if (data.quickLog.length > 12) {
-      data.quickLog.length = 12;
-    }
-    return { ok: true, message: reply, entry: logEntry };
-  }
-
-  // 1. Explicit reminder phrasing ("remind 27 ...", "reminder on 28 ...", "note 19 ...")
+  // 1. Explicit reminder phrasing
   if (/^\s*(?:remind|reminder|note|todo)\b/i.test(lower) || /\b(?:reminder|remind\s+me)\b/i.test(lower)) {
     const priority = detectUrgencyInText(lower);
     let cleanNote = stripFloorFromNote(
@@ -2088,11 +2213,12 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
     const rem = addFloorReminder(data, location.id, cleanNote, priority, now);
     if (rem) {
       const pLabel = getUrgencyMeta(priority).label;
-      return pushLogEntry(
-        `Added reminder on ${locTitle}: "${rem.text}" (${pLabel})`,
-        { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
-        location.id
-      );
+      return {
+        ok: true,
+        location,
+        reply: `Added reminder on ${locTitle}: "${rem.text}" (${pLabel})`,
+        undoSnapshot: { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
+      };
     }
   }
 
@@ -2101,21 +2227,23 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
     if (/\b(?:need|needed|low|out|empty|bring|missing|bad)\b/.test(lower)) {
       const priority = detectUrgencyInText(lower);
       const rem = addFloorReminder(data, location.id, 'Check / restock fruit', priority, now);
-      return pushLogEntry(
-        `Added reminder on ${locTitle}: "Check / restock fruit" (${getUrgencyMeta(priority).label})`,
-        { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
-        location.id
-      );
+      return {
+        ok: true,
+        location,
+        reply: `Added reminder on ${locTitle}: "Check / restock fruit" (${getUrgencyMeta(priority).label})`,
+        undoSnapshot: { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
+      };
     }
     const prevEntry = { ...(data.cleaning[location.id] || {}) };
     if (!isFruitCheckDone(prevEntry, now)) {
       toggleFruitCheck(data, location.id, now);
     }
-    return pushLogEntry(
-      `Marked Weekly Fruit Check done on ${locTitle}.`,
-      { kind: 'cleaning', locationId: location.id, prevEntry },
-      location.id
-    );
+    return {
+      ok: true,
+      location,
+      reply: `Marked Weekly Fruit Check done on ${locTitle}.`,
+      undoSnapshot: { kind: 'cleaning', locationId: location.id, prevEntry },
+    };
   }
 
   // 3. Morning / Last run / Deep clean phrasing
@@ -2124,39 +2252,42 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
     if (!isMorningCleanDone(prevEntry, now)) {
       toggleMorningClean(data, location.id, now);
     }
-    return pushLogEntry(
-      `Marked Morning clean done on ${locTitle}.`,
-      { kind: 'cleaning', locationId: location.id, prevEntry },
-      location.id
-    );
+    return {
+      ok: true,
+      location,
+      reply: `Marked Morning clean done on ${locTitle}.`,
+      undoSnapshot: { kind: 'cleaning', locationId: location.id, prevEntry },
+    };
   }
   if (/\b(?:last\s*run|finishing|12:00|12\s*pm|midday|afternoon)\b/.test(lower) && /\b(?:done|did|finished|finish|clean|cleaned|check|checked|ok|good)\b/.test(lower)) {
     const prevEntry = { ...(data.cleaning[location.id] || {}) };
     if (!isFinishingCleanDone(prevEntry, now)) {
       toggleFinishingClean(data, location.id, now);
     }
-    return pushLogEntry(
-      `Marked Last run clean done on ${locTitle}.`,
-      { kind: 'cleaning', locationId: location.id, prevEntry },
-      location.id
-    );
+    return {
+      ok: true,
+      location,
+      reply: `Marked Last run clean done on ${locTitle}.`,
+      undoSnapshot: { kind: 'cleaning', locationId: location.id, prevEntry },
+    };
   }
   if (/\b(?:deep\s*clean|weekly\s*clean)\b/.test(lower) && /\b(?:done|did|finished|finish|clean|cleaned|ok|good)\b/.test(lower)) {
     const prevEntry = { ...(data.cleaning[location.id] || {}) };
     if (!isWeeklyCleanDone(prevEntry, now)) {
       toggleWeeklyClean(data, location.id, now);
     }
-    return pushLogEntry(
-      `Marked Weekly Deep Clean done on ${locTitle}.`,
-      { kind: 'cleaning', locationId: location.id, prevEntry },
-      location.id
-    );
+    return {
+      ok: true,
+      location,
+      reply: `Marked Weekly Deep Clean done on ${locTitle}.`,
+      undoSnapshot: { kind: 'cleaning', locationId: location.id, prevEntry },
+    };
   }
 
-  // 4. Item match (Milks + Checklist supplies)
+  // 4. Item match (Milks + Checklist supplies, including dictation fixes & safe fuzzy match)
   const itemHit = findItemInQuickText(data.items, text);
   if (itemHit) {
-    const { item, matchedAlias } = itemHit;
+    const { item, matchedAlias, normalizedText } = itemHit;
     const categoryMap = buildCategoryMap(data.categories);
     if (!isItemEnabledOnLocation(location, item, categoryMap)) {
       return {
@@ -2167,75 +2298,194 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
 
     const slotBefore = { ...ensureInventorySlot(location, item) };
     const prevLastCheckedAt = location.lastCheckedAt;
-    const explicitQty = parseExplicitQuantityBeforeItem(lower, matchedAlias, floorHit.matchedText);
+    const explicitQty = parseExplicitQuantityBeforeItem(normalizedText, matchedAlias, floorHit.matchedText);
 
-    const isOutPhrase = /\b(?:out\s+of|out|empty|zero|0|none|gone)\b/.test(lower);
-    const isNeedPhrase =
-      /\b(?:need|needed|low|half|running\s+low|bring|wait|later)\b/.test(lower) &&
-      !/\b(?:replaced|added|filled|refilled|restocked|stocked|put|got)\b/.test(lower);
+    if (!forceLargeQty && explicitQty !== null && explicitQty >= 5 && Number.isInteger(explicitQty)) {
+      return {
+        ok: false,
+        needsConfirm: true,
+        confirmMessage: `Did you mean ${explicitQty} ${item.name} on ${locTitle}?`,
+      };
+    }
+
+    const isOutPhrase = /\b(?:out\s+of|out|empty|zero|0|none|gone)\b/.test(normLower);
+    const isReplaceVerb = /\b(?:replaced|replace|filled|fill|refilled|restocked|stocked)\b/.test(normLower);
+    const isAddVerb = /\b(?:added|add|put|brought)\b/.test(normLower) && !isReplaceVerb;
+    const isTossVerb =
+      /\b(?:toss|tossed|throw|threw|dump|dumped|discard|discarded|trash|trashed|remove|removed|clear|cleared)\b/.test(
+        normLower
+      );
+    const hasCheckOkVerb = /\b(?:ok|fine|good|checked)\b/.test(normLower);
+    const hasOwnNeedPhrase =
+      /\b(?:need|needed|low|half|running\s+low|bring|wait|later)\b/.test(normLower) &&
+      !isReplaceVerb &&
+      !isAddVerb;
+
+    const fullnessForCheck = isChecklistSupplyItem(item)
+      ? null
+      : parseFullnessFromText(normalizedText, matchedAlias);
+    const hasOwnIntent =
+      isOutPhrase ||
+      hasOwnNeedPhrase ||
+      isTossVerb ||
+      isReplaceVerb ||
+      isAddVerb ||
+      hasCheckOkVerb ||
+      fullnessForCheck !== null ||
+      Boolean(expDateHit);
+
+    const inheritedNeed = !hasOwnIntent && contextAction?.kind === 'need';
+    const inheritedOut = !hasOwnIntent && contextAction?.kind === 'out';
+    const inheritedToss = !hasOwnIntent && contextAction?.kind === 'toss';
+    const isNeedPhrase = hasOwnNeedPhrase || inheritedNeed;
+    const effectiveOut = isOutPhrase || inheritedOut;
+    const effectiveToss = isTossVerb || inheritedToss;
 
     if (isChecklistSupplyItem(item)) {
-      if (isOutPhrase || /\b(?:needed\s+now|now|urgent|asap)\b/.test(lower)) {
+      if (effectiveOut || /\b(?:needed\s+now|now|urgent|asap)\b/.test(normLower)) {
         setSupplyPriority(data, location.id, item.id, 'now', now);
-        return pushLogEntry(
-          `Flagged ${locTitle} • ${item.name} as Needed now.`,
-          { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
-          location.id
-        );
+        return {
+          ok: true,
+          location,
+          actionContext: { kind: effectiveOut ? 'out' : 'need', priority: 'now' },
+          reply: `Flagged ${locTitle} • ${item.name} as Needed now`,
+          undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        };
       }
       if (isNeedPhrase) {
-        const prio = detectUrgencyInText(lower);
+        const prio =
+          /\b(?:needed\s+now|now|urgent|asap|can\s+wait|later|whenever)\b/.test(normLower)
+            ? detectUrgencyInText(normLower)
+            : inheritedNeed && contextAction?.priority
+            ? contextAction.priority
+            : detectUrgencyInText(normLower);
         setSupplyPriority(data, location.id, item.id, prio, now);
-        return pushLogEntry(
-          `Flagged ${locTitle} • ${item.name} as ${getUrgencyMeta(prio).label}.`,
-          { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
-          location.id
-        );
+        return {
+          ok: true,
+          location,
+          actionContext: { kind: 'need', priority: prio },
+          reply: `Flagged ${locTitle} • ${item.name} as ${getUrgencyMeta(prio).label}`,
+          undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        };
       }
       setSupplyPriority(data, location.id, item.id, 'ok', now);
-      return pushLogEntry(
-        `Checked ${locTitle} • ${item.name} as stocked.`,
-        { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
-        location.id
-      );
+      return {
+        ok: true,
+        location,
+        actionContext: { kind: 'restock' },
+        reply: `Checked ${locTitle} • ${item.name} stocked`,
+        undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+      };
     }
 
     // Milk item (`tracksExpiration`)
-    const fullness = parseFullnessFromText(text, matchedAlias);
-    const isReplaceVerb = /\b(?:replaced|replace|filled|fill|refilled|restocked|stocked)\b/.test(lower);
-    const isAddVerb = /\b(?:added|add|put|brought)\b/.test(lower) && !isReplaceVerb;
+    const fullness = fullnessForCheck;
+    const effectiveAdd = isAddVerb || (!hasOwnIntent && contextAction?.kind === 'add');
     const isObservationPhrase =
       Boolean(expDateHit) ||
       fullness !== null ||
-      /\b(?:there\s+(?:is|are)|i\s+(?:see|have|found)|has)\b/.test(lower);
+      /\b(?:there\s+(?:is|are)|i\s+(?:see|have|found)|has)\b/.test(normLower);
 
-    if (isOutPhrase && !expDateHit && fullness === null) {
+    // Toss / throw out expired or old milk dates
+    const removedExpirations = [];
+    if (effectiveToss) {
+      const expiringDays = data.settings?.expiringSoonDays ?? 3;
+      const itemExps = (location.expirations || []).filter((e) => e.itemId === item.id);
+      let toRemoveIds = new Set();
+
+      if (!isReplaceVerb && expDateHit) {
+        for (const e of itemExps) {
+          if (e.date === expDateHit.dateStr) toRemoveIds.add(e.id);
+        }
+      } else if (/\bexpired\b/.test(normLower)) {
+        for (const e of itemExps) {
+          if (classifyExpiration(e.date, expiringDays, now)?.status === 'expired') {
+            toRemoveIds.add(e.id);
+          }
+        }
+      }
+
+      if (toRemoveIds.size === 0 && /\bdates\b/.test(normLower)) {
+        for (const e of itemExps) toRemoveIds.add(e.id);
+      } else if (toRemoveIds.size === 0 && itemExps.length > 0 && (effectiveToss && (!expDateHit || isReplaceVerb))) {
+        for (const e of itemExps) {
+          if (classifyExpiration(e.date, expiringDays, now)?.status === 'expired') {
+            toRemoveIds.add(e.id);
+          }
+        }
+        if (toRemoveIds.size === 0) {
+          toRemoveIds.add(itemExps[0].id);
+        }
+      }
+
+      for (const e of itemExps) {
+        if (toRemoveIds.has(e.id)) {
+          removedExpirations.push({ ...e });
+          deleteLocationExpiration(data, location.id, e.id);
+        }
+      }
+
+      // If ONLY tossing out (not also replacing/adding a fresh carton)
+      if (!isReplaceVerb && !effectiveAdd) {
+        let nextAfterToss = slotBefore.activeCount;
+        if (nextAfterToss !== null && nextAfterToss > 0) {
+          const drop = Math.max(1, removedExpirations.length);
+          nextAfterToss = Math.max(0, Math.round((nextAfterToss - drop) * 10) / 10);
+          setLocationItemCount(data, location.id, item.id, nextAfterToss, now);
+        } else {
+          location.lastCheckedAt = now.toISOString();
+        }
+        const remMsg = removedExpirations.length
+          ? `Removed ${removedExpirations.length} old ${item.name} ${removedExpirations.length === 1 ? 'date' : 'dates'}`
+          : `Cleared old ${item.name}`;
+        const countSuffix = nextAfterToss !== null ? ` (now ${formatAmount(nextAfterToss)})` : '';
+        return {
+          ok: true,
+          location,
+          actionContext: { kind: 'toss' },
+          reply: `${remMsg} on ${locTitle}${countSuffix}`,
+          undoSnapshot: {
+            kind: 'inventory',
+            locationId: location.id,
+            itemId: item.id,
+            prevSlot: slotBefore,
+            prevLastCheckedAt,
+            removedExpirations,
+          },
+        };
+      }
+    }
+
+    if (effectiveOut && !expDateHit && fullness === null) {
       setLocationItemCount(data, location.id, item.id, 0, now);
-      return pushLogEntry(
-        `Marked ${locTitle} • ${item.name} as OUT (0).`,
-        { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
-        location.id
-      );
+      return {
+        ok: true,
+        location,
+        actionContext: { kind: 'out' },
+        reply: `Marked ${locTitle} • ${item.name} as OUT (0)`,
+        undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+      };
     }
 
     if (isNeedPhrase && !expDateHit && fullness === null) {
       const targetVal = explicitQty !== null ? explicitQty : 0.5;
       setLocationItemCount(data, location.id, item.id, targetVal, now);
-      return pushLogEntry(
-        `Updated ${locTitle} • ${item.name} to ${formatAmount(targetVal)} (Low).`,
-        { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
-        location.id
-      );
+      return {
+        ok: true,
+        location,
+        actionContext: { kind: 'need', priority: 'next' },
+        reply: `Updated ${locTitle} • ${item.name} to ${formatAmount(targetVal)} (Low)`,
+        undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+      };
     }
 
-    // Determine updated milk count
     let nextCount = slotBefore.activeCount;
     if (explicitQty !== null) {
       nextCount =
-        isAddVerb && slotBefore.activeCount !== null
+        effectiveAdd && slotBefore.activeCount !== null
           ? Math.round((slotBefore.activeCount + explicitQty) * 10) / 10
           : explicitQty;
-    } else if (isAddVerb) {
+    } else if (effectiveAdd) {
       const addAmt = fullness === '1/2' || fullness === '1/4' ? 0.5 : 1;
       nextCount =
         slotBefore.activeCount !== null && slotBefore.activeCount > 0
@@ -2260,7 +2510,7 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
     let addedExp = null;
     if (expDateHit) {
       const expQty = explicitQty !== null && Number.isInteger(explicitQty) && explicitQty > 0 ? explicitQty : 1;
-      const expFullness = fullness || (isReplaceVerb || isAddVerb ? 'Full' : null);
+      const expFullness = fullness || (isReplaceVerb || effectiveAdd ? 'Full' : null);
       addedExp = addLocationExpiration(
         data,
         location.id,
@@ -2274,28 +2524,32 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
 
     const updatedStatus = getItemStockStatus(ensureInventorySlot(location, item), item);
     const statusLabel = updatedStatus === 'low' ? 'Low' : updatedStatus === 'out' ? 'OUT' : 'Fine';
-    const actionWord = expDateHit ? 'Logged' : isAddVerb ? 'Added to' : isReplaceVerb ? 'Replaced' : 'Updated';
+    const actionWord = expDateHit ? 'Logged' : effectiveAdd ? 'Added to' : isReplaceVerb ? 'Replaced' : 'Updated';
     const expSummary = addedExp
       ? ` • Exp ${formatLocalDate(addedExp.date)}${addedExp.fullness ? ` (${addedExp.fullness})` : ''}`
       : '';
+    const tossedSuffix = removedExpirations.length ? ` (cleared ${removedExpirations.length} old date)` : '';
 
-    return pushLogEntry(
-      `${actionWord} ${locTitle} • ${item.name} (${formatAmount(nextCount)} — ${statusLabel})${expSummary}.`,
-      {
+    return {
+      ok: true,
+      location,
+      actionContext: { kind: effectiveAdd ? 'add' : 'restock' },
+      reply: `${actionWord} ${locTitle} • ${item.name} (${formatAmount(nextCount)} — ${statusLabel})${expSummary}${tossedSuffix}`,
+      undoSnapshot: {
         kind: 'inventory',
         locationId: location.id,
         itemId: item.id,
         prevSlot: slotBefore,
         prevLastCheckedAt,
         addedExpirationId: addedExp ? addedExp.id : null,
+        removedExpirations,
       },
-      location.id
-    );
+    };
   }
 
-  // 5. Fallback: if user typed "need X in 27", save it cleanly as a floor Reminder!
-  if (/\b(?:need|needed|bring|low|out|missing)\b/.test(lower)) {
-    const priority = detectUrgencyInText(lower);
+  // 5. Fallback: if user typed "need X", save cleanly as a floor Reminder
+  if (/\b(?:need|needed|bring|low|out|missing)\b/.test(normLower)) {
+    const priority = detectUrgencyInText(normLower);
     let remText = stripFloorFromNote(
       text.replace(/\b(?:i\s+need|we\s+need|need|needed)\b/i, ''),
       floorHit.matchedText
@@ -2305,24 +2559,29 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
       .trim();
     if (!remText) remText = text;
     const rem = addFloorReminder(data, location.id, remText, priority, now);
-    return pushLogEntry(
-      `Saved note on ${locTitle}: "${rem.text}" (${getUrgencyMeta(priority).label})`,
-      { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
-      location.id
-    );
+    return {
+      ok: true,
+      location,
+      reply: `Saved note on ${locTitle}: "${rem.text}" (${getUrgencyMeta(priority).label})`,
+      undoSnapshot: { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
+    };
   }
 
   return {
     ok: false,
-    message: `Saw ${locTitle}, but didn't recognize which item. Try "replaced whole milk in ${location.name}" or "remind ${location.name} check tea".`,
+    message: `Saw ${locTitle}, but didn't recognize which item in "${text}". Try "replaced whole milk in ${location.name}" or "remind ${location.name} check tea".`,
   };
 }
 
-export function undoQuickLogEntry(data, logId) {
-  const entry = (data.quickLog || []).find((q) => q.id === logId);
-  if (!entry || entry.undone || !entry.undoSnapshot) return false;
+function applySingleUndoSnapshot(data, snap) {
+  if (!snap) return false;
+  if (snap.kind === 'batch') {
+    for (let i = snap.items.length - 1; i >= 0; i--) {
+      applySingleUndoSnapshot(data, snap.items[i]);
+    }
+    return true;
+  }
 
-  const snap = entry.undoSnapshot;
   const location = data.locations.find((l) => l.id === snap.locationId);
   if (!location) return false;
 
@@ -2332,13 +2591,157 @@ export function undoQuickLogEntry(data, logId) {
     if (snap.addedExpirationId) {
       deleteLocationExpiration(data, snap.locationId, snap.addedExpirationId);
     }
+    if (Array.isArray(snap.removedExpirations) && snap.removedExpirations.length) {
+      if (!Array.isArray(location.expirations)) location.expirations = [];
+      for (const exp of snap.removedExpirations) {
+        location.expirations.push({ ...exp });
+      }
+      location.expirations.sort((a, b) => a.date.localeCompare(b.date));
+    }
   } else if (snap.kind === 'reminder_add') {
     deleteFloorReminder(data, snap.locationId, snap.reminderId);
   } else if (snap.kind === 'cleaning') {
     if (!data.cleaning) data.cleaning = {};
     data.cleaning[snap.locationId] = { ...snap.prevEntry };
   }
-
-  entry.undone = true;
   return true;
+}
+
+/**
+ * Parses natural phrases typed/dictated into Quick Log (100% offline).
+ * Supports multi-item sentences, dictation/typo tolerance, throwing out expired dates,
+ * optional open-floor defaultLocationId, large-quantity confirmation guard, and full Undo.
+ */
+export function applyQuickLogCommand(
+  data,
+  rawText,
+  now = new Date(),
+  { defaultLocationId = null, forceLargeQty = false } = {}
+) {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    return {
+      ok: false,
+      message: 'Type a quick note first — e.g. "replaced whole milk in 27" or "added oat milk to 16".',
+    };
+  }
+
+  if (!Array.isArray(data.quickLog)) data.quickLog = [];
+
+  const clauses = splitQuickLogClauses(text, now, data.items);
+
+  // Propagate shared trailing urgency on lists like "need cups and lids now" or "cups and lids can wait"
+  for (let i = 0; i < clauses.length; i++) {
+    const cLow = clauses[i].toLowerCase();
+    const startsGroup =
+      /\b(?:need|needed)\b/.test(cLow) &&
+      !/\b(?:now|urgent|asap|can\s+wait|later|whenever)\b/.test(cLow);
+    if (!startsGroup) continue;
+    for (let k = i + 1; k < clauses.length; k++) {
+      const kLow = clauses[k].toLowerCase();
+      if (/\b(?:replaced|added|filled|tossed|threw|remind|morning|last\s*run|need|needed)\b/.test(kLow)) {
+        break;
+      }
+      if (/\b(?:needed\s+now|now|urgent|asap)\b/.test(kLow)) {
+        for (let m = i; m < k; m++) clauses[m] = `${clauses[m]} now`;
+        break;
+      }
+      if (/\b(?:can\s+wait|later|whenever)\b/.test(kLow)) {
+        for (let m = i; m < k; m++) clauses[m] = `${clauses[m]} can wait`;
+        break;
+      }
+    }
+  }
+  let contextLocation = defaultLocationId
+    ? data.locations.find((l) => l.id === defaultLocationId) || null
+    : null;
+
+  // Pre-scan clause list for any floor if first clause doesn't specify one and no defaultLocationId
+  if (!contextLocation) {
+    const firstExp = parseNaturalExpirationDate(text, now);
+    const anyFloor = findFloorInQuickText(data.locations, text, firstExp);
+    if (anyFloor) contextLocation = anyFloor.location;
+  }
+
+  const appliedSnapshots = [];
+  const replies = [];
+  let primaryLocationId = contextLocation?.id || null;
+  let contextAction = null;
+
+  for (const clause of clauses) {
+    const res = processSingleQuickClause(data, clause, now, {
+      contextLocation,
+      contextAction,
+      forceLargeQty,
+    });
+    if (res.needsConfirm) {
+      // Roll back earlier clauses in this batch so Confirm retries cleanly from scratch
+      for (let i = appliedSnapshots.length - 1; i >= 0; i--) {
+        applySingleUndoSnapshot(data, appliedSnapshots[i]);
+      }
+      return {
+        ok: false,
+        needsConfirm: true,
+        confirmMessage: res.confirmMessage,
+        pendingText: text,
+      };
+    }
+
+    if (!res.ok) {
+      // Roll back earlier clauses in this batch if any part failed
+      for (let i = appliedSnapshots.length - 1; i >= 0; i--) {
+        applySingleUndoSnapshot(data, appliedSnapshots[i]);
+      }
+      return res;
+    }
+
+    if (res.location) {
+      contextLocation = res.location;
+      primaryLocationId = res.location.id;
+    }
+    if (res.actionContext) {
+      contextAction = res.actionContext;
+    }
+    if (!res.isFloorContextOnly && res.undoSnapshot) {
+      appliedSnapshots.push(res.undoSnapshot);
+      replies.push(res.reply);
+    }
+  }
+
+  if (appliedSnapshots.length === 0) {
+    return {
+      ok: false,
+      message: 'Tell me what changed on that floor — e.g. "replaced whole milk" or "need cups now".',
+    };
+  }
+
+  const finalReply = replies.length === 1 ? `${replies[0]}.` : replies.join(' • ');
+  const batchSnapshot =
+    appliedSnapshots.length === 1
+      ? appliedSnapshots[0]
+      : { kind: 'batch', items: appliedSnapshots };
+
+  const logEntry = {
+    id: generateId('qlog'),
+    text,
+    reply: finalReply,
+    locationId: primaryLocationId,
+    createdAt: now.toISOString(),
+    undoSnapshot: batchSnapshot,
+    undone: false,
+  };
+  data.quickLog.unshift(logEntry);
+  if (data.quickLog.length > 12) {
+    data.quickLog.length = 12;
+  }
+
+  return { ok: true, message: finalReply, entry: logEntry };
+}
+
+export function undoQuickLogEntry(data, logId) {
+  const entry = (data.quickLog || []).find((q) => q.id === logId);
+  if (!entry || entry.undone || !entry.undoSnapshot) return false;
+  const ok = applySingleUndoSnapshot(data, entry.undoSnapshot);
+  if (ok) entry.undone = true;
+  return ok;
 }

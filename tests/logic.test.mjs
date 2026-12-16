@@ -687,3 +687,69 @@ test('Quick Log parses natural milk fullness and expiration dates (including Jan
   assert.equal(f16.expirations[0].date, '2027-01-13');
   assert.equal(f16.expirations[0].fullness, '1/4');
 });
+
+test('Quick Log v2 handles multi-item sentences, dictation typos, tossing expired milk dates, open-floor mode, and large-qty confirmation', () => {
+  const now = localTime(2026, 12, 16, 7, 50);
+  const data = createInitialData(now);
+  const f27 = data.locations.find((l) => l.name === '27');
+  const f16 = data.locations.find((l) => l.name === '16');
+  const f28 = data.locations.find((l) => l.name === '28');
+  const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
+
+  // 1. Multi-item batch in one breath + bare follow-up ("need cups and lids now") + batch Undo
+  const multi = applyQuickLogCommand(
+    data,
+    'floor 27, replaced whole milk, soy milk is half full expires Jan 12 2027, need cups and lids now',
+    now
+  );
+  assert.equal(multi.ok, true);
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, 1);
+  assert.equal(f27.inventory['item-soy-milk'].activeCount, 0.5);
+  assert.equal(f27.expirations.length, 1);
+  assert.equal(f27.expirations[0].date, '2027-01-12');
+  assert.equal(f27.inventory['item-cups'].checkStatus, 'now');
+  assert.equal(f27.inventory['item-lids'].checkStatus, 'now');
+
+  assert.equal(undoQuickLogEntry(data, multi.entry.id), true);
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, null);
+  assert.equal(f27.inventory['item-soy-milk'].activeCount, null);
+  assert.equal(f27.expirations.length, 0);
+  assert.equal(f27.inventory['item-cups'].checkStatus, null);
+  assert.equal(f27.inventory['item-lids'].checkStatus, null);
+
+  // 2. Typo & iPhone dictation tolerance ("oak milk", "whloe milk", "splender")
+  assert.equal(applyQuickLogCommand(data, 'oak milk in 27', now).ok, true);
+  assert.equal(f27.inventory['item-oat-milk'].activeCount, 1);
+  assert.equal(applyQuickLogCommand(data, 'whloe milk in 28', now).ok, true);
+  assert.equal(f28.inventory['item-whole-milk'].activeCount, 1);
+  assert.equal(applyQuickLogCommand(data, 'splender needed now in 16', now).ok, true);
+  assert.equal(f16.inventory['item-splenda'].checkStatus, 'now');
+
+  // 3. Toss expired milk date & restore on Undo
+  setLocationItemCount(data, f27.id, 'item-whole-milk', 1, now);
+  addLocationExpiration(data, f27.id, 'item-whole-milk', '2026-12-10', 1, '1/2', now);
+  const tossRes = applyQuickLogCommand(data, 'tossed expired whole milk in 27', now);
+  assert.equal(tossRes.ok, true);
+  assert.equal(f27.expirations.filter((e) => e.itemId === 'item-whole-milk').length, 0);
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, 0);
+  assert.equal(undoQuickLogEntry(data, tossRes.entry.id), true);
+  assert.equal(f27.expirations.filter((e) => e.itemId === 'item-whole-milk').length, 1);
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, 1);
+
+  // 4. Open-floor defaultLocationId lets user skip floor number inside a floor screen
+  const inFloorRes = applyQuickLogCommand(data, 'soy milk half full expires Feb 1 2027', now, {
+    defaultLocationId: f2140.id,
+  });
+  assert.equal(inFloorRes.ok, true);
+  assert.equal(f2140.inventory['item-soy-milk'].activeCount, 0.5);
+  assert.equal(f2140.expirations[0].date, '2027-02-01');
+
+  // 5. Large quantity guardrail prompts confirmation (>= 5) before committing
+  const largeGuard = applyQuickLogCommand(data, 'added 15 oat milk to 16', now);
+  assert.equal(largeGuard.ok, false);
+  assert.equal(largeGuard.needsConfirm, true);
+  assert.equal(f16.inventory['item-oat-milk']?.activeCount ?? null, null);
+  const forcedLarge = applyQuickLogCommand(data, 'added 15 oat milk to 16', now, { forceLargeQty: true });
+  assert.equal(forcedLarge.ok, true);
+  assert.equal(f16.inventory['item-oat-milk'].activeCount, 15);
+});

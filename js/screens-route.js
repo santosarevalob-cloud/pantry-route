@@ -136,6 +136,58 @@ function renderLevelGridHtml({ item, currentVal, isReserve = false }) {
 const floorFilterById = new Map();
 let lastQuickLogFeedback = null;
 
+async function submitQuickLogWithConfirm({
+  state,
+  rawText,
+  defaultLocationId = null,
+  commit,
+  rerender,
+  onSuccess = null,
+  onError = null,
+}) {
+  const tryApply = async (forceLargeQty) => {
+    const result = applyQuickLogCommand(state, rawText, new Date(), {
+      defaultLocationId,
+      forceLargeQty,
+    });
+    if (result.needsConfirm) {
+      const confirmed = await confirmAction({
+        title: 'Double-check number',
+        message: `${result.confirmMessage} Tap Yes if correct, or Cancel to fix it.`,
+        confirmLabel: 'Yes, save it',
+        cancelLabel: 'Edit Note',
+        dangerous: false,
+      });
+      if (!confirmed) return { handled: false };
+      return tryApply(true);
+    }
+    return { handled: true, result };
+  };
+
+  const { handled, result } = await tryApply(false);
+  if (!handled) return;
+
+  if (result.ok) {
+    lastQuickLogFeedback = null;
+    await commit();
+    if (onSuccess) onSuccess(result);
+    else {
+      showToastWithAction(result.message, 'Undo', async () => {
+        if (undoQuickLogEntry(state, result.entry.id)) {
+          await commit();
+          rerender();
+          showToast('Undone');
+        }
+      });
+    }
+    rerender();
+  } else if (onError) {
+    onError(result.message);
+  } else {
+    showToast(result.message);
+  }
+}
+
 function supplyStatusBadgeHtml(status, entry) {
   if (status === 'now') return `<span class="pill pill-red">Needed now</span>`;
   if (status === 'next') return `<span class="pill pill-orange">Next run</span>`;
@@ -1086,16 +1138,19 @@ export function renderHomeScreen({
       const qInput = root.querySelector('#quick-log-input');
       root.querySelector('#quick-log-form').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const result = applyQuickLogCommand(state, qInput.value, new Date());
-        if (result.ok) {
-          lastQuickLogFeedback = null;
-          await commit();
-          showToast(result.message);
-          rerender();
-        } else {
-          lastQuickLogFeedback = result.message;
-          rerender();
-        }
+        await submitQuickLogWithConfirm({
+          state,
+          rawText: qInput.value,
+          commit,
+          rerender,
+          onSuccess(result) {
+            showToast(result.message);
+          },
+          onError(errMsg) {
+            lastQuickLogFeedback = errMsg;
+            rerender();
+          },
+        });
       });
 
       root.querySelectorAll('[data-qlog-example]').forEach((btn) => {
@@ -1392,6 +1447,16 @@ export function renderFloorDetailScreen({
       <button type="button" class="filter-chip${activeFilter === 'needs' ? ' is-active' : ''}" data-floor-filter="needs">Needs check (${needsCount})</button>
       <button type="button" class="filter-chip${activeFilter === 'cleaning' ? ' is-active' : ''}" data-floor-filter="cleaning">Cleaning (${pendingCleanCount})</button>
     </div>
+    <form id="floor-quick-log-form" class="floor-quick-log" data-testid="floor-quick-log">
+      <input
+        type="text"
+        id="floor-qlog-input"
+        class="input quick-log-input"
+        placeholder="Quick note (e.g. soy milk half full exp Jan 12)"
+        aria-label="Quick note for ${escapeHtml(formatLocationTitle(floor))}"
+      >
+      <button type="submit" class="btn btn-primary btn-compact" id="floor-qlog-send">Log</button>
+    </form>
   `;
 
   // 1) Milk Picture Grid (KEPT AS-IS)
@@ -1785,6 +1850,18 @@ export function renderFloorDetailScreen({
         btn.addEventListener('click', () => {
           floorFilterById.set(floor.id, btn.dataset.floorFilter);
           rerender();
+        });
+      });
+
+      const floorQInput = root.querySelector('#floor-qlog-input');
+      root.querySelector('#floor-quick-log-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await submitQuickLogWithConfirm({
+          state,
+          rawText: floorQInput.value,
+          defaultLocationId: floor.id,
+          commit,
+          rerender,
         });
       });
 
