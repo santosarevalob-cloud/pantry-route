@@ -22,7 +22,9 @@ import {
   isMorningCleanDone,
   isTwiceDailyTaskDone,
   isWeeklyCleanDone,
+  parseFlexibleDateInput,
   parseLocalDateString,
+  parseNaturalDateMatch,
   shouldShowFridayReserveRefill,
   shouldShowMachineTask,
   shouldShowWeeklyClean,
@@ -245,4 +247,34 @@ test('generic Morning clean, Last run clean, Weekly fruit check, and 30m floor c
   assert.equal(running.remainingMinutes, 20);
   const ready = getFloorCleanTimerStatus(cleaningEntry, floor, localTime(2026, 12, 15, 7, 30, 0));
   assert.equal(ready.isReady, true);
+});
+
+test('parseFlexibleDateInput and parseNaturalDateMatch support all date formats including 12/24', () => {
+  const now = localTime(2026, 12, 16, 10, 0, 0);
+
+  // Direct Add Date formats
+  assert.equal(parseFlexibleDateInput('12/24', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('12/24/26', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('12/24/2026', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('12-24', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('12-24-2026', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('12.24', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('12.24.26', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('2026-12-24', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('2026/12/24', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('Dec 24', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('24 Dec', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('24-Dec-26', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('December 24, 2026', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('1/2', now), '2027-01-02');
+  assert.equal(parseFlexibleDateInput('122426', now), '2026-12-24');
+  assert.equal(parseFlexibleDateInput('tomorrow', now), '2026-12-17');
+  assert.equal(parseFlexibleDateInput('+5 days', now), '2026-12-21');
+
+  // Quick Log matching: accepts bare "12/24" without keyword while protecting "1/2 full" fullness fraction
+  assert.equal(parseNaturalDateMatch('whole milk 12/24 in 27', now)?.dateStr, '2026-12-24');
+  assert.equal(parseNaturalDateMatch('coconut 12-24 in 2140', now)?.dateStr, '2026-12-24');
+  assert.equal(parseNaturalDateMatch('whole milk 1/2 full in 27', now), null);
+  assert.equal(parseNaturalDateMatch('whole milk 1/2 full 12/24 in 27', now)?.dateStr, '2026-12-24');
+  assert.equal(parseNaturalDateMatch('skim milk expires 1/2 in 2130', now)?.dateStr, '2027-01-02');
 });

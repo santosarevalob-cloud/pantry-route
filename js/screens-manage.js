@@ -639,6 +639,7 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
               active,
               inactiveNote: active ? '' : 'Not open yet',
               needsCart,
+              disabledItemIds: ['item-skim-milk', 'item-coconut-milk'],
             })
           );
           await commit();
@@ -832,6 +833,16 @@ export function renderEditFloorScreen({
           <input id="ef-timer" type="text" inputmode="numeric" pattern="[0-9]*" class="input" value="${Number(floor.cleanTimerMinutes) || 0}" placeholder="0 or 30">
         </div>
 
+        <div class="field">
+          <label class="field-label" for="ef-espresso-schedule">Espresso &amp; powders schedule</label>
+          <select id="ef-espresso-schedule" class="select">
+            <option value="daily" ${(floor.espressoPowderSchedule || 'daily') === 'daily' ? 'selected' : ''}>Both runs (Daily)</option>
+            <option value="last_run" ${floor.espressoPowderSchedule === 'last_run' ? 'selected' : ''}>Last run only (12:00 PM)</option>
+            <option value="weekly" ${floor.espressoPowderSchedule === 'weekly' ? 'selected' : ''}>About weekly (Big containers)</option>
+          </select>
+          <div class="small muted">Choose Last run to hide during Morning walk, or Weekly so big-container checks stay green all week.</div>
+        </div>
+
         <button type="submit" class="btn btn-primary btn-block">Save Floor Details</button>
       </form>
 
@@ -859,6 +870,9 @@ export function renderEditFloorScreen({
         floor.hasFruitCheck = Boolean(root.querySelector('#ef-fruit').checked);
         const rawTimer = root.querySelector('#ef-timer').value.replace(/[^0-9]/g, '');
         floor.cleanTimerMinutes = rawTimer ? Math.max(0, Number(rawTimer)) : 0;
+        const schedSel = root.querySelector('#ef-espresso-schedule')?.value;
+        floor.espressoPowderSchedule =
+          schedSel === 'last_run' || schedSel === 'weekly' ? schedSel : 'daily';
 
         await commit();
         showToast('Floor saved');

@@ -14,6 +14,7 @@ import {
   isMorningCleanDone,
   isWeeklyCleanDone,
   parseLocalDateString,
+  parseNaturalDateMatch,
   shouldShowFridayReserveRefill,
 } from './dates.js';
 import {
@@ -218,6 +219,8 @@ export function getLocationItemEntry(location, item) {
       : null;
   const checkedWorkday =
     typeof raw.checkedWorkday === 'string' && raw.checkedWorkday ? raw.checkedWorkday : null;
+  const checkedWeekKey =
+    typeof raw.checkedWeekKey === 'string' && raw.checkedWeekKey ? raw.checkedWeekKey : null;
 
   return {
     activeCount,
@@ -232,6 +235,7 @@ export function getLocationItemEntry(location, item) {
     alertSnoozedWorkday,
     checkStatus,
     checkedWorkday,
+    checkedWeekKey,
   };
 }
 
@@ -256,19 +260,62 @@ export function getUrgencyMeta(priority) {
   return match || { id: 'ok', label: 'Good', shortLabel: 'Done', rank: 5, tone: 'green' };
 }
 
+export const ESPRESSO_POWDER_CATEGORY_IDS = new Set([
+  'cat-powders',
+  'cat-espresso',
+  'cat-ground-coffee',
+]);
+
+export function isEspressoOrPowderItem(item) {
+  return Boolean(item && ESPRESSO_POWDER_CATEGORY_IDS.has(item.categoryId));
+}
+
+export function getFloorEspressoPowderSchedule(location) {
+  if (
+    location?.espressoPowderSchedule === 'last_run' ||
+    location?.espressoPowderSchedule === 'weekly' ||
+    location?.espressoPowderSchedule === 'daily'
+  ) {
+    return location.espressoPowderSchedule;
+  }
+  if (location?.id === 'loc-13' || location?.id === 'loc-14') return 'last_run';
+  if (location?.id === 'loc-16' || location?.id === 'loc-17' || location?.id === 'loc-19') {
+    return 'weekly';
+  }
+  return 'daily';
+}
+
+export function getSupplyEffectiveSchedule(location, item) {
+  if (!isChecklistSupplyItem(item) || !isEspressoOrPowderItem(item)) return 'daily';
+  return getFloorEspressoPowderSchedule(location);
+}
+
 /**
  * Effective checklist status for non-milk supplies (`!item.tracksExpiration`).
- * 'ok' checkmarks reset daily at 3:00 PM; 'now'/'next'/'wait' flags stay active until resolved.
+ * 'ok' checkmarks reset daily at 3:00 PM (or Sunday 3:00 PM when weekly);
+ * 'now'/'next'/'wait' flags stay active until resolved.
  */
-export function getSupplyChecklistStatus(entry, item, now = new Date()) {
+export function getSupplyChecklistStatus(
+  entry,
+  item,
+  now = new Date(),
+  { isWeeklySupply = false, location = null } = {}
+) {
   if (!entry) return null;
   const workdayStr = getWorkdayDateString(now);
+  const weekKey = getWorkdayWeekKey(now);
+  const weekly = Boolean(
+    isWeeklySupply || (location && getSupplyEffectiveSchedule(location, item) === 'weekly')
+  );
 
   if (entry.checkStatus === 'now' || entry.checkStatus === 'next' || entry.checkStatus === 'wait') {
     return entry.checkStatus;
   }
-  if (entry.checkStatus === 'ok' && entry.checkedWorkday === workdayStr) {
-    return 'ok';
+  if (entry.checkStatus === 'ok') {
+    if (weekly) {
+      return entry.checkedWeekKey === weekKey ? 'ok' : null;
+    }
+    return entry.checkedWorkday === workdayStr ? 'ok' : null;
   }
   if (entry.alwaysBring) {
     return 'always_bring';
@@ -281,7 +328,9 @@ export function getSortedChecklistItems(location, items, now = new Date()) {
     .map((item, idx) => ({
       item,
       idx,
-      rank: getUrgencyRank(getSupplyChecklistStatus(getLocationItemEntry(location, item), item, now)),
+      rank: getUrgencyRank(
+        getSupplyChecklistStatus(getLocationItemEntry(location, item), item, now, { location })
+      ),
     }))
     .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
     .map((x) => x.item);
@@ -365,7 +414,7 @@ export function computeAlerts(data, now = new Date()) {
       const entry = getLocationItemEntry(location, item);
 
       if (isChecklistSupplyItem(item)) {
-        const cStatus = getSupplyChecklistStatus(entry, item, now);
+        const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
         if (cStatus === 'now') {
           checklistNow.push({ type: 'checklist_now', priority: 'now', location, item, entry });
           locationAlertCount += 1;
@@ -540,7 +589,14 @@ export function computeAlerts(data, now = new Date()) {
  * Computes checklist progress ("9 of 14 checked") and hierarchical color status for a floor.
  * Hierarchy: 'red' (expired/out/needed now) > 'orange' (expiring/low/next run) > 'blue' (can wait) > 'green' (fine) > 'gray' (not checked yet).
  */
-export function getLocationStatusSummary(location, items, categoryMap, alerts, now = new Date()) {
+export function getLocationStatusSummary(
+  location,
+  items,
+  categoryMap,
+  alerts,
+  now = new Date(),
+  activeRun = null
+) {
   let totalCountable = 0;
   let checkedCount = 0;
 
@@ -548,8 +604,13 @@ export function getLocationStatusSummary(location, items, categoryMap, alerts, n
     if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
     const entry = getLocationItemEntry(location, item);
     if (isChecklistSupplyItem(item)) {
-      const cStatus = getSupplyChecklistStatus(entry, item, now);
+      const sched = getSupplyEffectiveSchedule(location, item);
+      const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
       if (cStatus === 'always_bring') continue;
+      if (cStatus === null) {
+        if (sched === 'last_run' && activeRun === 'morning') continue;
+        if (sched === 'weekly') continue;
+      }
       totalCountable += 1;
       if (cStatus !== null) checkedCount += 1;
       continue;
@@ -682,7 +743,7 @@ export function computeBringList(data, now = new Date()) {
       let reserveConsumed = 0;
 
       if (isChecklistSupplyItem(item)) {
-        const cStatus = getSupplyChecklistStatus(entry, item, now);
+        const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
         if (cStatus === 'now' || cStatus === 'next') {
           const targetGroup =
             cStatus === 'now'
@@ -910,6 +971,7 @@ function ensureInventorySlot(location, item) {
     alertSnoozedWorkday: entry.alertSnoozedWorkday,
     checkStatus: entry.checkStatus,
     checkedWorkday: entry.checkedWorkday,
+    checkedWeekKey: entry.checkedWeekKey,
   };
   return location.inventory[item.id];
 }
@@ -920,15 +982,18 @@ export function toggleSupplyChecked(data, locationId, itemId, now = new Date()) 
   if (!location || !item) return false;
 
   const slot = ensureInventorySlot(location, item);
-  const effective = getSupplyChecklistStatus(slot, item, now);
+  const effective = getSupplyChecklistStatus(slot, item, now, { location });
   const workdayStr = getWorkdayDateString(now);
+  const weekKey = getWorkdayWeekKey(now);
 
   if (effective === 'ok') {
     slot.checkStatus = null;
     slot.checkedWorkday = null;
+    slot.checkedWeekKey = null;
   } else {
     slot.checkStatus = 'ok';
     slot.checkedWorkday = workdayStr;
+    slot.checkedWeekKey = weekKey;
     slot.alertSnoozedWorkday = null;
   }
 
@@ -945,9 +1010,38 @@ export function setSupplyPriority(data, locationId, itemId, priority, now = new 
   const valid = priority === 'now' || priority === 'next' || priority === 'wait' || priority === 'ok';
   slot.checkStatus = valid ? priority : null;
   slot.checkedWorkday = priority === 'ok' ? getWorkdayDateString(now) : null;
+  slot.checkedWeekKey = priority === 'ok' ? getWorkdayWeekKey(now) : null;
   slot.alertSnoozedWorkday = null;
   location.lastCheckedAt = now.toISOString();
   return true;
+}
+
+export function checkAllWeeklyEspressoSupplies(data, locationId, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  if (!location) return [];
+
+  const categoryMap = buildCategoryMap(data.categories);
+  const workdayStr = getWorkdayDateString(now);
+  const weekKey = getWorkdayWeekKey(now);
+  const updatedIds = [];
+
+  for (const item of data.items || []) {
+    if (!isChecklistSupplyItem(item) || !isEspressoOrPowderItem(item)) continue;
+    if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
+    const slot = ensureInventorySlot(location, item);
+    const cStatus = getSupplyChecklistStatus(slot, item, now, { location });
+    if (cStatus !== null) continue;
+    slot.checkStatus = 'ok';
+    slot.checkedWorkday = workdayStr;
+    slot.checkedWeekKey = weekKey;
+    slot.alertSnoozedWorkday = null;
+    updatedIds.push(item.id);
+  }
+
+  if (updatedIds.length > 0) {
+    location.lastCheckedAt = now.toISOString();
+  }
+  return updatedIds;
 }
 
 export function addFloorReminder(data, locationId, text, priority = 'next', now = new Date()) {
@@ -1115,6 +1209,7 @@ export function fillAllLocationItemsToTarget(data, locationId, now = new Date())
   let changed = false;
 
   const workdayStr = getWorkdayDateString(now);
+  const weekKey = getWorkdayWeekKey(now);
 
   for (const item of data.items || []) {
     if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
@@ -1123,6 +1218,7 @@ export function fillAllLocationItemsToTarget(data, locationId, now = new Date())
       if (slot.alwaysBring) continue;
       slot.checkStatus = 'ok';
       slot.checkedWorkday = workdayStr;
+      slot.checkedWeekKey = weekKey;
       slot.alertSnoozedWorkday = null;
       changed = true;
       continue;
@@ -1470,7 +1566,7 @@ export function getRouteProgressSummary(data, runId = 'morning', now = new Date(
  * Checks whether a floor has uncounted items (especially 0 milks counted) or running timers
  * so Finish Floor can warn the user calmly instead of faking counts as Full.
  */
-export function getFloorFinishCheck(data, locationId, now = new Date()) {
+export function getFloorFinishCheck(data, locationId, now = new Date(), activeRun = null) {
   const location = data.locations.find((l) => l.id === locationId);
   if (!location) return { needsWarning: false, reasons: [] };
 
@@ -1485,8 +1581,13 @@ export function getFloorFinishCheck(data, locationId, now = new Date()) {
     const entry = getLocationItemEntry(location, item);
 
     if (isChecklistSupplyItem(item)) {
-      const cStatus = getSupplyChecklistStatus(entry, item, now);
+      const sched = getSupplyEffectiveSchedule(location, item);
+      const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
       if (cStatus === 'always_bring') continue;
+      if (cStatus === null) {
+        if (sched === 'last_run' && activeRun === 'morning') continue;
+        if (sched === 'weekly') continue;
+      }
       totalCountable += 1;
       if (cStatus === null) uncountedCount += 1;
       continue;
@@ -1661,6 +1762,7 @@ export function markBringLineDelivered(
   } else if (isChecklistSupply || isChecklistSupplyItem(item)) {
     slot.checkStatus = 'ok';
     slot.checkedWorkday = getWorkdayDateString(now);
+    slot.checkedWeekKey = getWorkdayWeekKey(now);
     slot.alertSnoozedWorkday = null;
   } else {
     slot.activeCount = slot.activeTarget;
@@ -1707,20 +1809,22 @@ export function undoBringLineDelivered(data, snapshot) {
 const QUICK_ITEM_SYNONYMS = {
   'item-whole-milk': ['whole milk', 'red cap milk', 'whole'],
   'item-2pct-milk': ['2% milk', '2%', '2 percent milk', '2 percent', 'two percent', 'blue cap milk'],
+  'item-skim-milk': ['skim milk', 'fat free milk', 'fat-free milk', 'nonfat milk', 'non-fat milk', 'skim'],
   'item-oat-milk': ['oat milk', 'silk oat', 'oatmilk', 'oat'],
   'item-almond-milk': ['almond milk', 'silk almond', 'almondmilk', 'almond'],
   'item-soy-milk': ['soy milk', 'silk soy', 'soymilk', 'soy'],
+  'item-coconut-milk': ['coconut milk', 'califia coconut', 'barista coconut', 'coconut'],
   'item-half-and-half': ['half and half', 'half & half', 'half n half', 'half&half', 'creamer', 'half'],
   'item-powdered-milk': ['powdered milk', 'milk powder'],
   'item-french-vanilla': ['french vanilla', 'vanilla powder', 'vanilla'],
   'item-chocolate': ['chocolate powder', 'hot chocolate', 'cocoa', 'chocolate'],
-  'item-espresso-reg': ['illy regular', 'regular beans', 'espresso regular'],
-  'item-espresso-decaf': ['illy decaf', 'decaf beans'],
+  'item-illy-regular': ['illy regular', 'regular beans', 'espresso regular'],
+  'item-illy-decaf': ['illy decaf', 'decaf beans'],
   'item-la-colombe': ['la colombe', 'colombe'],
   'item-compass-emblem': ['compass emblem', 'compass'],
   'item-seattles-best-decaf': ['seattles best decaf', 'seattle best', 'decaf coffee', 'ground decaf'],
-  'item-nespresso': ['nespresso pods', 'nespresso'],
-  'item-flavia': ['flavia packets', 'flavia pods', 'flavia'],
+  'item-nespresso-pods': ['nespresso pods', 'nespresso'],
+  'item-flavia-packets': ['flavia packets', 'flavia pods', 'flavia'],
   'item-white-sugar': ['white sugar'],
   'item-splenda': ['splenda', 'yellow sugar'],
   'item-raw-sugar': ['raw sugar', 'sugar in the raw', 'brown sugar'],
@@ -1733,141 +1837,23 @@ const QUICK_ITEM_SYNONYMS = {
   'item-forks': ['forks', 'fork'],
   'item-knives': ['knives', 'knife'],
   'item-spoons': ['spoons', 'spoon'],
-  'item-co2': ['co2 tank', 'co2', 'carbonation'],
+  'item-co2-tank': ['co2 tank', 'co2', 'carbonation'],
 };
 
 function escapeRegExp(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const MONTH_NAME_MAP = {
-  jan: 1,
-  january: 1,
-  feb: 2,
-  february: 2,
-  mar: 3,
-  march: 3,
-  apr: 4,
-  april: 4,
-  may: 5,
-  jun: 6,
-  june: 6,
-  jul: 7,
-  july: 7,
-  aug: 8,
-  august: 8,
-  sep: 9,
-  sept: 9,
-  september: 9,
-  oct: 10,
-  october: 10,
-  nov: 11,
-  november: 11,
-  dec: 12,
-  december: 12,
-};
-
-function inferYearForMonthDay(month, day, now) {
-  const thisYear = now.getFullYear();
-  const todayStr = getLocalDateString(now);
-  const candThisYear = `${thisYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  if (parseLocalDateString(candThisYear)) {
-    const diff = daysBetweenLocalDates(todayStr, candThisYear);
-    if (diff !== null && diff < -30) {
-      return thisYear + 1;
-    }
-    return thisYear;
-  }
-  return thisYear;
-}
-
 /**
- * Extracts a natural expiration date from spoken/typed Quick Log notes:
- * e.g. "January 12 2027", "Jan 12, 2027", "Jan 12", "1/12/27", "expires 1/12", "expires tomorrow".
+ * Extracts natural or numeric expiration dates from Quick Log notes:
+ * e.g. "12/24", "12-24-26", "1/12/27", "Jan 12", "January 12 2027", "expires tomorrow".
  */
 export function parseNaturalExpirationDate(rawText, now = new Date()) {
-  const text = String(rawText || '').trim();
-  if (!text) return null;
-
-  // 1. ISO YYYY-MM-DD
-  const isoMatch = /\b(\d{4}-\d{2}-\d{2})\b/.exec(text);
-  if (isoMatch && parseLocalDateString(isoMatch[1])) {
-    return { dateStr: isoMatch[1], matchedText: isoMatch[0] };
-  }
-
-  // 2. Month name + Day (+ optional year), e.g. "January 12 2027", "Jan. 12th, '27", "January 12"
-  const monthFirstRe =
-    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*'?(\d{4}|\d{2}))?\b/i;
-  const mf = monthFirstRe.exec(text);
-  if (mf) {
-    const month = MONTH_NAME_MAP[mf[1].toLowerCase()];
-    const day = Number(mf[2]);
-    let year = mf[3] ? Number(mf[3]) : null;
-    if (year !== null && year < 100) year += 2000;
-    if (year === null) year = inferYearForMonthDay(month, day, now);
-    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (parseLocalDateString(candidate)) {
-      return { dateStr: candidate, matchedText: mf[0] };
-    }
-  }
-
-  // 3. Day + Month name (+ optional year), e.g. "12 January 2027", "12 Jan"
-  const dayFirstRe =
-    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:\s*,?\s*'?(\d{4}|\d{2}))?\b/i;
-  const df = dayFirstRe.exec(text);
-  if (df) {
-    const day = Number(df[1]);
-    const month = MONTH_NAME_MAP[df[2].toLowerCase()];
-    let year = df[3] ? Number(df[3]) : null;
-    if (year !== null && year < 100) year += 2000;
-    if (year === null) year = inferYearForMonthDay(month, day, now);
-    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (parseLocalDateString(candidate)) {
-      return { dateStr: candidate, matchedText: df[0] };
-    }
-  }
-
-  // 4. Full slash/dash date WITH 2- or 4-digit year ("1/12/27", "12/19/2026")
-  const fullSlashRe = /\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/;
-  const fs = fullSlashRe.exec(text);
-  if (fs) {
-    const month = Number(fs[1]);
-    const day = Number(fs[2]);
-    let year = Number(fs[3]);
-    if (year < 100) year += 2000;
-    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (parseLocalDateString(candidate)) {
-      return { dateStr: candidate, matchedText: fs[0] };
-    }
-  }
-
-  // 5. Short numeric slash date ("1/12") ONLY after expiration keyword so "1/2 full" stays fullness
-  const kwSlashRe =
-    /\b(?:exp(?:ires?|iration|iring|\.)?|best\s+by|use\s+by|good\s+(?:til|until)|dated?)\s+(\d{1,2})\/(\d{1,2})\b/i;
-  const ks = kwSlashRe.exec(text);
-  if (ks) {
-    const month = Number(ks[1]);
-    const day = Number(ks[2]);
-    const year = inferYearForMonthDay(month, day, now);
-    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (parseLocalDateString(candidate)) {
-      return { dateStr: candidate, matchedText: ks[0] };
-    }
-  }
-
-  // 6. Relative date after expiration keyword ("expires today", "expires tomorrow", "expires in 4 days")
-  const relRe =
-    /\b(?:exp(?:ires?|iration|iring|\.)?|best\s+by|use\s+by|good\s+(?:til|until))\s+(today|tomorrow|in\s+(\d{1,2})\s+days?)\b/i;
-  const rel = relRe.exec(text);
-  if (rel) {
-    let offset = 0;
-    if (/tomorrow/i.test(rel[1])) offset = 1;
-    else if (rel[2]) offset = Number(rel[2]);
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12, 0, 0, 0);
-    return { dateStr: getLocalDateString(d), matchedText: rel[0] };
-  }
-
-  return null;
+  return parseNaturalDateMatch(rawText, now, {
+    allowBareFractionsAsDates: false,
+    allowDirectRelative: false,
+    allowCompactDigits: false,
+  });
 }
 
 function parseFullnessFromText(rawText, matchedAlias = '') {
@@ -1903,7 +1889,8 @@ function findFloorInQuickText(locations, rawText, expDateHit = null) {
   cleanedForFloor = cleanedForFloor
     .replace(/\b2\s*%/g, ' ')
     .replace(/\b2\s+percent\b/g, ' ')
-    .replace(/\b\d{1,2}\s*\/\s*\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
+    .replace(/\b\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2}\b/g, ' ')
+    .replace(/\b\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?\b/g, ' ')
     .replace(/\b\d+\s*(?:min|mins|minutes?)\b/g, ' ');
 
   const sortedLocs = [...(locations || [])].sort((a, b) => {
@@ -1968,6 +1955,8 @@ const QUICK_DICTATION_REPLACEMENTS = [
   [/\balmon\s+milk\b/gi, 'almond milk'],
   [/\b(?:soil|soya)\s+milk\b/gi, 'soy milk'],
   [/\b(?:hole|whloe)\s+milk\b/gi, 'whole milk'],
+  [/\b(?:skimmed|scheme|skin)\s+milk\b/gi, 'skim milk'],
+  [/\bcoco\s+nut(?:\s+milk)?\b/gi, 'coconut milk'],
   [/\b(?:two|to|too|2)\s+percent\b/gi, '2% milk'],
   [/\bhalf\s+(?:in|n|and\s+a)\s+half\b/gi, 'half and half'],
   [/\bnesse?pres+o\b/gi, 'nespresso'],
@@ -2096,16 +2085,23 @@ function detectUrgencyInText(lower) {
   return 'next';
 }
 
-function parseExplicitQuantityBeforeItem(normLower, matchedAlias, floorMatchedText) {
+function parseExplicitQuantityBeforeItem(normLower, matchedAlias, floorMatchedText, expMatchedText = '') {
   const idx = normLower.indexOf(matchedAlias);
   if (idx <= 0) return null;
   let before = normLower.slice(0, idx);
   if (floorMatchedText) {
     before = before.replace(new RegExp(escapeRegExp(floorMatchedText.toLowerCase()), 'ig'), ' ');
   }
-  before = before.replace(/\b2\s*%/g, ' ').replace(/\b2\s+percent\b/g, ' ');
+  if (expMatchedText) {
+    before = before.replace(new RegExp(escapeRegExp(expMatchedText.toLowerCase()), 'ig'), ' ');
+  }
+  before = before
+    .replace(/\b2\s*%/g, ' ')
+    .replace(/\b2\s+percent\b/g, ' ')
+    .replace(/\b\d{4}[\/\-.]\d{1,2}[\/\-.]\d{1,2}\b/g, ' ')
+    .replace(/\b\d{1,2}[\/\-.]\d{1,2}(?:[\/\-.]\d{2,4})?\b/g, ' ');
   if (/\b(?:half|1\/2)\s*$/.test(before.trim())) return 0.5;
-  const qtyMatch = /\b(\d+(?:\.\d+)?)\s*$/.exec(before.trim());
+  const qtyMatch = /(?:^|\s)(\d+(?:\.\d+)?)\s*$/.exec(before.trim());
   if (qtyMatch) {
     const num = Number(qtyMatch[1]);
     if (Number.isFinite(num) && num >= 0 && num <= 99) return num;
@@ -2298,7 +2294,12 @@ function processSingleQuickClause(
 
     const slotBefore = { ...ensureInventorySlot(location, item) };
     const prevLastCheckedAt = location.lastCheckedAt;
-    const explicitQty = parseExplicitQuantityBeforeItem(normalizedText, matchedAlias, floorHit.matchedText);
+    const explicitQty = parseExplicitQuantityBeforeItem(
+      normalizedText,
+      matchedAlias,
+      floorHit.matchedText,
+      expDateHit?.matchedText || ''
+    );
 
     if (!forceLargeQty && explicitQty !== null && explicitQty >= 5 && Number.isInteger(explicitQty)) {
       return {
@@ -2547,7 +2548,36 @@ function processSingleQuickClause(
     };
   }
 
-  // 5. Fallback: if user typed "need X", save cleanly as a floor Reminder
+  // 5. Weekly / group espresso & powders check phrasing (e.g. "espresso and powders good on 16")
+  if (
+    /\b(?:espresso|powders?|coffee\s+supplies|weekly\s+coffee)\b/.test(normLower) &&
+    /\b(?:ok|fine|good|done|checked|stocked|full)\b/.test(normLower)
+  ) {
+    const prevSlots = {};
+    for (const it of data.items || []) {
+      if (isChecklistSupplyItem(it) && isEspressoOrPowderItem(it) && location.inventory?.[it.id]) {
+        prevSlots[it.id] = { ...location.inventory[it.id] };
+      }
+    }
+    const prevLastCheckedAt = location.lastCheckedAt;
+    const checkedIds = checkAllWeeklyEspressoSupplies(data, location.id, now);
+    if (checkedIds.length > 0) {
+      return {
+        ok: true,
+        location,
+        reply: `Checked ${checkedIds.length} espresso & powder ${checkedIds.length === 1 ? 'item' : 'items'} on ${locTitle}`,
+        undoSnapshot: {
+          kind: 'multi_inventory',
+          locationId: location.id,
+          itemIds: checkedIds,
+          prevSlots,
+          prevLastCheckedAt,
+        },
+      };
+    }
+  }
+
+  // 6. Fallback: if user typed "need X", save cleanly as a floor Reminder
   if (/\b(?:need|needed|bring|low|out|missing)\b/.test(normLower)) {
     const priority = detectUrgencyInText(normLower);
     let remText = stripFloorFromNote(
@@ -2597,6 +2627,15 @@ function applySingleUndoSnapshot(data, snap) {
         location.expirations.push({ ...exp });
       }
       location.expirations.sort((a, b) => a.date.localeCompare(b.date));
+    }
+  } else if (snap.kind === 'multi_inventory') {
+    location.lastCheckedAt = snap.prevLastCheckedAt;
+    for (const itemId of snap.itemIds || []) {
+      if (snap.prevSlots?.[itemId]) {
+        location.inventory[itemId] = { ...snap.prevSlots[itemId] };
+      } else {
+        delete location.inventory[itemId];
+      }
     }
   } else if (snap.kind === 'reminder_add') {
     deleteFloorReminder(data, snap.locationId, snap.reminderId);

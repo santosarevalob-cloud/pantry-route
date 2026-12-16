@@ -278,9 +278,11 @@ function upgradeFromV1ToV2(input) {
 const MILK_STARTER_IDS = new Set([
   'item-whole-milk',
   'item-2pct-milk',
+  'item-skim-milk',
   'item-oat-milk',
   'item-almond-milk',
   'item-soy-milk',
+  'item-coconut-milk',
   'item-half-and-half',
 ]);
 
@@ -432,7 +434,67 @@ function upgradeFromV5ToV6(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v6.
+ * Upgrades v6 data to v7:
+ * - Adds Skim milk (enabled only on 2130 by default) and Coconut milk (enabled only on 2140 by default)
+ *   while keeping them available to toggle ON for any other floor later.
+ * - Sets Espresso & Powders schedule defaults ('last_run' for 13 & 14; 'weekly' for 16, 17, 19).
+ */
+function upgradeFromV6ToV7(input) {
+  const seedItems = createSeedItems();
+  if (!Array.isArray(input.items)) input.items = [];
+  const presentIds = new Set(input.items.map((it) => it.id));
+
+  for (const [id, afterId] of [
+    ['item-skim-milk', 'item-2pct-milk'],
+    ['item-coconut-milk', 'item-soy-milk'],
+  ]) {
+    if (presentIds.has(id)) continue;
+    const def = seedItems.find((it) => it.id === id);
+    if (!def) continue;
+    const idxAfter = input.items.findIndex((it) => it.id === afterId);
+    if (idxAfter >= 0) {
+      input.items.splice(idxAfter + 1, 0, { ...def });
+    } else {
+      input.items.push({ ...def });
+    }
+    presentIds.add(id);
+  }
+
+  for (const loc of input.locations || []) {
+    if (!Array.isArray(loc.disabledItemIds)) loc.disabledItemIds = [];
+    if (!Array.isArray(loc.enabledItemIds)) loc.enabledItemIds = [];
+
+    if (
+      loc.id !== 'loc-21-2130' &&
+      !loc.enabledItemIds.includes('item-skim-milk') &&
+      !loc.disabledItemIds.includes('item-skim-milk')
+    ) {
+      loc.disabledItemIds.push('item-skim-milk');
+    }
+    if (
+      loc.id !== 'loc-21-2140' &&
+      !loc.enabledItemIds.includes('item-coconut-milk') &&
+      !loc.disabledItemIds.includes('item-coconut-milk')
+    ) {
+      loc.disabledItemIds.push('item-coconut-milk');
+    }
+
+    if (loc.espressoPowderSchedule === undefined) {
+      if (loc.id === 'loc-13' || loc.id === 'loc-14') {
+        loc.espressoPowderSchedule = 'last_run';
+      } else if (loc.id === 'loc-16' || loc.id === 'loc-17' || loc.id === 'loc-19') {
+        loc.espressoPowderSchedule = 'weekly';
+      } else {
+        loc.espressoPowderSchedule = 'daily';
+      }
+    }
+  }
+
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v7.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -456,6 +518,9 @@ export function migrateData(raw) {
   }
   if (version < 6) {
     input = upgradeFromV5ToV6(input);
+  }
+  if (version < 7) {
+    input = upgradeFromV6ToV7(input);
   }
 
   const base = createInitialData();
@@ -609,6 +674,10 @@ export function migrateData(raw) {
                 : loc.id === 'loc-27'
                 ? 30
                 : null,
+            espressoPowderSchedule:
+              loc.espressoPowderSchedule === 'last_run' || loc.espressoPowderSchedule === 'weekly'
+                ? loc.espressoPowderSchedule
+                : 'daily',
             machines,
             notes: typeof loc.notes === 'string' ? loc.notes : '',
           });
@@ -685,6 +754,10 @@ export function migrateData(raw) {
                 checkedWorkday:
                   typeof entry.checkedWorkday === 'string' && entry.checkedWorkday
                     ? entry.checkedWorkday
+                    : null,
+                checkedWeekKey:
+                  typeof entry.checkedWeekKey === 'string' && entry.checkedWeekKey
+                    ? entry.checkedWeekKey
                     : null,
               };
             }

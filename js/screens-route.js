@@ -11,6 +11,7 @@ import {
   isFruitCheckDone,
   isMorningCleanDone,
   isWeeklyCleanDone,
+  parseFlexibleDateInput,
   shouldShowWeeklyClean,
 } from './dates.js';
 import {
@@ -19,6 +20,7 @@ import {
   applyQuickLogCommand,
   buildCategoryMap,
   buildItemMap,
+  checkAllWeeklyEspressoSupplies,
   computeAlerts,
   computeBringList,
   deleteFloorReminder,
@@ -27,6 +29,7 @@ import {
   fillItemToTarget,
   formatAmount,
   formatLocationTitle,
+  getFloorEspressoPowderSchedule,
   getFloorFinishCheck,
   getFloorRunningTimers,
   getFloorRunStatus,
@@ -40,7 +43,9 @@ import {
   getSortedChecklistItems,
   getSortedFloorReminders,
   getSupplyChecklistStatus,
+  getSupplyEffectiveSchedule,
   getUrgencyMeta,
+  isEspressoOrPowderItem,
   isItemAlertSnoozed,
   isItemEnabledOnLocation,
   markBringLineDelivered,
@@ -134,6 +139,7 @@ function renderLevelGridHtml({ item, currentVal, isReserve = false }) {
 }
 
 const floorFilterById = new Map();
+const expandedEspressoFloorIds = new Set();
 let lastQuickLogFeedback = null;
 
 async function submitQuickLogWithConfirm({
@@ -188,11 +194,13 @@ async function submitQuickLogWithConfirm({
   }
 }
 
-function supplyStatusBadgeHtml(status, entry) {
+function supplyStatusBadgeHtml(status, entry, isWeekly = false) {
   if (status === 'now') return `<span class="pill pill-red">Needed now</span>`;
   if (status === 'next') return `<span class="pill pill-orange">Next run</span>`;
   if (status === 'wait') return `<span class="pill pill-blue">Can wait</span>`;
-  if (status === 'ok') return `<span class="pill pill-green">Checked ✓</span>`;
+  if (status === 'ok') {
+    return `<span class="pill pill-green">${isWeekly ? 'Checked this week ✓' : 'Checked ✓'}</span>`;
+  }
   if (status === 'always_bring') {
     return `<span class="pill pill-blue">Every day (${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))})</span>`;
   }
@@ -381,7 +389,21 @@ function openAddMilkDateModal({
 
         <div class="field">
           <label class="field-label" for="md-date-input">Expiration date</label>
-          <input id="md-date-input" type="date" class="input" required value="${escapeHtml(getLocalDateString(now))}">
+          <div class="date-input-combo">
+            <input
+              id="md-date-input"
+              type="text"
+              class="input"
+              required
+              value="${escapeHtml(getLocalDateString(now))}"
+              placeholder="12/24, 12-24-26, Dec 24, or 2026-12-24"
+            >
+            <label class="btn btn-secondary btn-compact date-calendar-btn" for="md-date-picker" title="Open calendar">
+              <span aria-hidden="true">📅</span>
+              <input id="md-date-picker" type="date" aria-label="Pick expiration date from calendar" value="${escapeHtml(getLocalDateString(now))}">
+            </label>
+          </div>
+          <div id="md-date-preview" class="small muted"></div>
         </div>
 
         <div class="field">
@@ -409,14 +431,43 @@ function openAddMilkDateModal({
     `,
     onMount(modalRoot, close) {
       const dateInput = modalRoot.querySelector('#md-date-input');
+      const pickerInput = modalRoot.querySelector('#md-date-picker');
+      const datePreview = modalRoot.querySelector('#md-date-preview');
       const pctWrap = modalRoot.querySelector('#md-pct-wrap');
       const pctInput = modalRoot.querySelector('#md-pct-input');
+
+      const refreshDatePreview = () => {
+        const iso = parseFlexibleDateInput(dateInput.value, new Date());
+        if (iso) {
+          datePreview.style.color = '';
+          datePreview.textContent = `Saves as: ${formatLocalDate(iso)}`;
+          pickerInput.value = iso;
+        } else {
+          datePreview.style.color = 'var(--red)';
+          datePreview.textContent = 'Try 12/24, 12/24/26, Dec 24, or tap 📅';
+        }
+      };
+      refreshDatePreview();
+
+      dateInput.addEventListener('input', () => {
+        modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
+        refreshDatePreview();
+      });
+
+      pickerInput.addEventListener('change', () => {
+        if (pickerInput.value) {
+          dateInput.value = pickerInput.value;
+          modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
+          refreshDatePreview();
+        }
+      });
 
       modalRoot.querySelectorAll('[data-quick-date]').forEach((btn) => {
         btn.addEventListener('click', () => {
           dateInput.value = btn.dataset.quickDate;
           modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
           btn.classList.add('is-active');
+          refreshDatePreview();
         });
       });
 
@@ -439,7 +490,11 @@ function openAddMilkDateModal({
 
       modalRoot.querySelector('#milk-date-form').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const dateVal = dateInput.value;
+        const dateVal = parseFlexibleDateInput(dateInput.value, new Date());
+        if (!dateVal) {
+          showToast('Enter a date like 12/24, Dec 24, or tap the calendar');
+          return;
+        }
         const qtyRaw = modalRoot.querySelector('#md-qty-input').value.replace(/[^0-9]/g, '');
         const qtyVal = qtyRaw ? Number(qtyRaw) : null;
 
@@ -849,17 +904,27 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
  * Fast Priority Checklist Modal for non-milk coffee & pantry supplies.
  */
 function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }) {
+  const sched = getSupplyEffectiveSchedule(floor, item);
+  const isWeekly = sched === 'weekly';
+  const scheduleNote =
+    isWeekly
+      ? 'Big containers • Checked weekly (resets Sunday 3 PM)'
+      : sched === 'last_run'
+      ? 'Usually checked on Last run (12:00 PM)'
+      : '';
+
   const renderModalHtml = () => {
     const now = new Date();
     const entry = getLocationItemEntry(floor, item);
-    const cStatus = getSupplyChecklistStatus(entry, item, now);
+    const cStatus = getSupplyChecklistStatus(entry, item, now, { location: floor });
 
     return `
       <div class="card-stack">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <div class="small muted">${escapeHtml(item.unit || 'supplies')}</div>
-          ${supplyStatusBadgeHtml(cStatus, entry)}
+          ${supplyStatusBadgeHtml(cStatus, entry, isWeekly)}
         </div>
+        ${scheduleNote ? `<div class="small muted">${escapeHtml(scheduleNote)}</div>` : ''}
 
         <div class="priority-choice-stack">
           ${URGENCY_LEVELS.map(
@@ -871,7 +936,7 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
             `
           ).join('')}
           <button type="button" class="priority-choice-btn tone-green" data-sup-prio="ok">
-            <span>Checked / Stocked ✓</span>
+            <span>${isWeekly ? 'Checked this week ✓' : 'Checked / Stocked ✓'}</span>
             <span>${cStatus === 'ok' ? '✓' : ''}</span>
           </button>
         </div>
@@ -1059,7 +1124,7 @@ export function renderHomeScreen({
     : `
       <div class="quick-log-examples">
         <button type="button" class="quick-example-chip" data-qlog-example="replaced whole milk in 27">Try: "replaced whole milk in 27"</button>
-        <button type="button" class="quick-example-chip" data-qlog-example="floor 2140, soy milk half full, expires Jan 12 2027">Try: "2140 soy milk half full exp Jan 12"</button>
+        <button type="button" class="quick-example-chip" data-qlog-example="coconut 12/24 in 2140">Try: "coconut 12/24 in 2140"</button>
       </div>
     `;
 
@@ -1198,7 +1263,7 @@ export function renderFloorsScreen({
   const rowsHtml = activeFloors.length
     ? activeFloors
         .map((loc, idx) => {
-          const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now);
+          const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now, activeRun);
           const runStatus = getFloorRunStatus(state, loc.id, activeRun, now);
           const timers = getFloorRunningTimers(loc, now, state);
 
@@ -1340,8 +1405,9 @@ export function renderFloorDetailScreen({
   const categoryMap = buildCategoryMap(state.categories);
   const itemMap = buildItemMap(state.items);
   const alerts = computeAlerts(state, now);
-  const summary = getLocationStatusSummary(floor, state.items, categoryMap, alerts, now);
+  const summary = getLocationStatusSummary(floor, state.items, categoryMap, alerts, now, activeRun);
   const expiringSoonDays = state.settings.expiringSoonDays;
+  const espressoSchedule = getFloorEspressoPowderSchedule(floor);
 
   const activeFloors = state.locations.filter((loc) => loc.active);
   const activeIdx = activeFloors.findIndex((loc) => loc.id === floor.id);
@@ -1416,10 +1482,16 @@ export function renderFloorDetailScreen({
     const entry = getLocationItemEntry(floor, item);
 
     if (!item.tracksExpiration) {
-      const cStatus = getSupplyChecklistStatus(entry, item, now);
-      const needsAttention = cStatus === 'now' || cStatus === 'next' || cStatus === 'wait' || cStatus === null;
-      if (cStatus === 'now' || cStatus === 'next') needsCount += 1;
-      enabledAll.push({ item, entry, cStatus, needsAttention });
+      const cStatus = getSupplyChecklistStatus(entry, item, now, { location: floor });
+      const effSched = getSupplyEffectiveSchedule(floor, item);
+      const isFlagged = cStatus === 'now' || cStatus === 'next' || cStatus === 'wait';
+      const isUrgentFlag = cStatus === 'now' || cStatus === 'next';
+      const isDeferredOnThisRun = effSched === 'last_run' && activeRun === 'morning' && !isFlagged;
+      const isWeeklyContainer = effSched === 'weekly';
+      const needsAttention =
+        isFlagged || (!isDeferredOnThisRun && !isWeeklyContainer && cStatus === null);
+      if (isUrgentFlag) needsCount += 1;
+      enabledAll.push({ item, entry, cStatus, effSched, needsAttention });
       continue;
     }
 
@@ -1452,7 +1524,7 @@ export function renderFloorDetailScreen({
         type="text"
         id="floor-qlog-input"
         class="input quick-log-input"
-        placeholder="Quick note (e.g. soy milk half full exp Jan 12)"
+        placeholder="e.g. oat milk 12/24"
         aria-label="Quick note for ${escapeHtml(formatLocationTitle(floor))}"
       >
       <button type="submit" class="btn btn-primary btn-compact" id="floor-qlog-send">Log</button>
@@ -1571,69 +1643,179 @@ export function renderFloorDetailScreen({
       `
       : '';
 
-  // 3) Color-Coded Supplies Checklist (Pods, Sugar, Supplies, Tableware, Beans, Powders, Water)
-  let categoriesHtml = '';
-  if (activeFilter !== 'cleaning') {
-    categoriesHtml = state.categories
-      .map((cat) => {
-        const rawCatItems = state.items.filter((item) => {
-          if (item.tracksExpiration) return false;
-          const info = enabledById.get(item.id);
-          if (!info || item.categoryId !== cat.id) return false;
-          if (activeFilter === 'needs') return info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait' || info.cStatus === null;
-          return true;
-        });
-        if (rawCatItems.length === 0) return '';
-
-        const catItems = getSortedChecklistItems(floor, rawCatItems, now);
-
-        const rowsHtml = catItems
-          .map((item) => {
-            const { entry, cStatus } = enabledById.get(item.id);
-            const rowCls =
-              cStatus === 'now'
-                ? 'is-now'
-                : cStatus === 'next'
-                ? 'is-next'
-                : cStatus === 'wait'
-                ? 'is-wait'
-                : cStatus === 'ok'
-                ? 'is-ok'
-                : '';
-            return `
-              <div class="supply-row ${rowCls}">
-                <button
-                  type="button"
-                  class="supply-check-tap"
-                  data-toggle-supply="${escapeHtml(item.id)}"
-                  aria-label="Check ${escapeHtml(item.name)}"
-                >
-                  <span class="supply-circle">${cStatus === 'ok' ? '✓' : ''}</span>
-                </button>
-                <button type="button" class="supply-main-btn" data-open-supply="${escapeHtml(item.id)}">
-                  <span class="supply-name">${escapeHtml(item.name)}</span>
-                  ${supplyStatusBadgeHtml(cStatus, entry)}
-                </button>
-              </div>
-            `;
-          })
-          .join('');
-
+  // 3) Color-Coded Supplies Checklist (Daily categories + smart Last Run / Weekly Espresso & Powders card)
+  const renderSupplyRowsHtml = (catItems, isWeeklyGroup = false) =>
+    catItems
+      .map((item) => {
+        const { entry, cStatus } = enabledById.get(item.id);
+        const rowCls =
+          cStatus === 'now'
+            ? 'is-now'
+            : cStatus === 'next'
+            ? 'is-next'
+            : cStatus === 'wait'
+            ? 'is-wait'
+            : cStatus === 'ok'
+            ? 'is-ok'
+            : '';
         return `
-          <section class="card-stack">
-            <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
-            <div class="clean-list-card">${rowsHtml}</div>
-          </section>
+          <div class="supply-row ${rowCls}">
+            <button
+              type="button"
+              class="supply-check-tap"
+              data-toggle-supply="${escapeHtml(item.id)}"
+              aria-label="Check ${escapeHtml(item.name)}"
+            >
+              <span class="supply-circle">${cStatus === 'ok' ? '✓' : ''}</span>
+            </button>
+            <button type="button" class="supply-main-btn" data-open-supply="${escapeHtml(item.id)}">
+              <span class="supply-name">${escapeHtml(item.name)}</span>
+              ${supplyStatusBadgeHtml(cStatus, entry, isWeeklyGroup)}
+            </button>
+          </div>
         `;
       })
       .join('');
+
+  let categoriesHtml = '';
+  if (activeFilter !== 'cleaning') {
+    const regularSections = [];
+    const deferredEspressoSections = [];
+    const flaggedEspressoInfos = [];
+    let espressoTotalCount = 0;
+    let espressoCheckedCount = 0;
+    let espressoUncheckedCount = 0;
+
+    for (const cat of state.categories) {
+      const catItemsRaw = state.items.filter((item) => {
+        if (item.tracksExpiration) return false;
+        const info = enabledById.get(item.id);
+        if (!info || item.categoryId !== cat.id) return false;
+        return true;
+      });
+      if (catItemsRaw.length === 0) continue;
+
+      const isSpecialEspressoCat =
+        isEspressoOrPowderItem(catItemsRaw[0]) &&
+        (espressoSchedule === 'weekly' || (espressoSchedule === 'last_run' && activeRun === 'morning'));
+
+      if (isSpecialEspressoCat) {
+        const sortedSpecial = getSortedChecklistItems(floor, catItemsRaw, now);
+        for (const item of sortedSpecial) {
+          const info = enabledById.get(item.id);
+          espressoTotalCount += 1;
+          if (info.cStatus === 'ok' || info.cStatus === 'always_bring') espressoCheckedCount += 1;
+          else if (info.cStatus === null) espressoUncheckedCount += 1;
+          if (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait') {
+            flaggedEspressoInfos.push(info);
+          }
+        }
+        deferredEspressoSections.push({
+          cat,
+          items: sortedSpecial,
+        });
+        continue;
+      }
+
+      const visibleCatItems = catItemsRaw.filter((item) => {
+        const info = enabledById.get(item.id);
+        if (activeFilter === 'needs') return info.needsAttention;
+        return true;
+      });
+      if (visibleCatItems.length === 0) continue;
+
+      const sortedItems = getSortedChecklistItems(floor, visibleCatItems, now);
+      regularSections.push(`
+        <section class="card-stack">
+          <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
+          <div class="clean-list-card">${renderSupplyRowsHtml(sortedItems, false)}</div>
+        </section>
+      `);
+    }
+
+    let flaggedEspressoHtml = '';
+    if (flaggedEspressoInfos.length > 0) {
+      const flaggedItems = flaggedEspressoInfos.map((x) => x.item);
+      flaggedEspressoHtml = `
+        <section class="card-stack" data-testid="flagged-espresso-section">
+          <h3 class="section-heading">Flagged Espresso &amp; Powders</h3>
+          <div class="clean-list-card">${renderSupplyRowsHtml(flaggedItems, espressoSchedule === 'weekly')}</div>
+        </section>
+      `;
+    }
+
+    let specialEspressoCardHtml = '';
+    if (deferredEspressoSections.length > 0 && activeFilter === 'all') {
+      const isExpanded = expandedEspressoFloorIds.has(floor.id);
+      const isWeeklyGroup = espressoSchedule === 'weekly';
+      let headerPillHtml = `<span class="pill pill-blue">Last run (12:00 PM)</span>`;
+      if (isWeeklyGroup) {
+        if (flaggedEspressoInfos.length > 0) {
+          headerPillHtml = `<span class="pill pill-orange">${flaggedEspressoInfos.length} flagged</span>`;
+        } else if (espressoTotalCount > 0 && espressoCheckedCount >= espressoTotalCount) {
+          headerPillHtml = `<span class="pill pill-green">Checked this week ✓</span>`;
+        } else if (espressoCheckedCount > 0) {
+          headerPillHtml = `<span class="pill pill-info">${espressoCheckedCount}/${espressoTotalCount} this week</span>`;
+        } else {
+          headerPillHtml = `<span class="pill pill-gray">Weekly (${espressoTotalCount})</span>`;
+        }
+      }
+
+      const bodySectionsHtml = isExpanded
+        ? `
+          <div class="espresso-schedule-body">
+            ${
+              isWeeklyGroup && espressoUncheckedCount > 0
+                ? `<button type="button" class="btn btn-secondary btn-compact" id="btn-check-weekly-espresso">Check all good this week ✓</button>`
+                : ''
+            }
+            ${deferredEspressoSections
+              .map(
+                ({ cat, items: secItems }) => `
+                  <div class="card-stack">
+                    <div class="small muted" style="font-weight:700">${escapeHtml(cat.name)}</div>
+                    <div class="clean-list-card">${renderSupplyRowsHtml(secItems, isWeeklyGroup)}</div>
+                  </div>
+                `
+              )
+              .join('')}
+          </div>
+        `
+        : '';
+
+      specialEspressoCardHtml = `
+        <section class="card card-stack espresso-schedule-card" data-testid="espresso-schedule-card">
+          <div class="espresso-schedule-head">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong style="font-size:0.98rem">${isWeeklyGroup ? 'Espresso & Powders • Weekly' : 'Espresso & Powders • Last run'}</strong>
+                ${headerPillHtml}
+              </div>
+              <div class="small muted" style="margin-top:3px">
+                ${
+                  isWeeklyGroup
+                    ? 'Bigger containers — check when needed (resets Sunday 3 PM)'
+                    : 'Only done on Last run (12:00 PM) — hidden during Morning walk'
+                }
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-compact" data-toggle-espresso-card="${escapeHtml(floor.id)}">
+              ${isExpanded ? 'Hide' : `Open (${espressoTotalCount})`}
+            </button>
+          </div>
+          ${bodySectionsHtml}
+        </section>
+      `;
+    }
+
+    categoriesHtml = regularSections.join('') + flaggedEspressoHtml + specialEspressoCardHtml;
 
     if (!milkGridSectionHtml && !categoriesHtml) {
       if (activeFilter === 'needs') {
         categoriesHtml = `
           <div class="banner banner-green">
             <div class="banner-title">Everything checked!</div>
-            <div class="small">All items on this floor are handled.</div>
+            <div class="small">All items for this run on this floor are handled.</div>
           </div>
         `;
       } else {
@@ -1896,6 +2078,33 @@ export function renderFloorDetailScreen({
         });
       });
 
+      root.querySelectorAll('[data-toggle-espresso-card]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const scrollY = window.scrollY;
+          const id = btn.dataset.toggleEspressoCard;
+          if (expandedEspressoFloorIds.has(id)) expandedEspressoFloorIds.delete(id);
+          else expandedEspressoFloorIds.add(id);
+          rerender();
+          window.scrollTo(0, scrollY);
+        });
+      });
+
+      const weeklyBtn = root.querySelector('#btn-check-weekly-espresso');
+      if (weeklyBtn) {
+        weeklyBtn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const nowClick = new Date();
+          const updated = checkAllWeeklyEspressoSupplies(state, floor.id, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+          if (updated.length > 0) {
+            showToast(`Marked ${updated.length} espresso & powder items good this week`);
+          }
+        });
+      }
+
       // Reminders CRUD
       const addRemBtn = root.querySelector('#btn-add-reminder');
       if (addRemBtn) {
@@ -1949,7 +2158,7 @@ export function renderFloorDetailScreen({
       });
 
       root.querySelector('#btn-finish-floor').addEventListener('click', async () => {
-        const check = getFloorFinishCheck(state, floor.id, new Date());
+        const check = getFloorFinishCheck(state, floor.id, new Date(), activeRun);
         if (!check.needsWarning) {
           await finishFloorAndAdvance();
           return;

@@ -144,6 +144,20 @@ export function createSeedItems() {
       isExample: false,
     },
     {
+      id: 'item-skim-milk',
+      name: 'Skim',
+      categoryId: 'cat-milk',
+      unit: 'jugs',
+      trackMode: 'count',
+      allowHalfSteps: true,
+      tracksExpiration: true,
+      requiresMachine: false,
+      bringTiming: 'morning',
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
+      isExample: false,
+    },
+    {
       id: 'item-oat-milk',
       name: 'Silk Oat',
       categoryId: 'cat-milk',
@@ -174,6 +188,20 @@ export function createSeedItems() {
     {
       id: 'item-soy-milk',
       name: 'Silk Soy',
+      categoryId: 'cat-milk',
+      unit: 'cartons',
+      trackMode: 'count',
+      allowHalfSteps: true,
+      tracksExpiration: true,
+      requiresMachine: false,
+      bringTiming: 'morning',
+      defaultTarget: 1,
+      defaultLowAt: 0.5,
+      isExample: false,
+    },
+    {
+      id: 'item-coconut-milk',
+      name: 'Coconut',
       categoryId: 'cat-milk',
       unit: 'cartons',
       trackMode: 'count',
@@ -732,6 +760,7 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-19':
       return {
+        espressoPowderSchedule: 'weekly',
         machines: [
           makeDeJongMachine('mach-19-1'),
           createMachine({
@@ -754,6 +783,7 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-17':
       return {
+        espressoPowderSchedule: 'weekly',
         machines: [
           makeDeJongMachine('mach-17-1'),
           createMachine({
@@ -769,6 +799,7 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-16':
       return {
+        espressoPowderSchedule: 'weekly',
         machines: [
           makeDeJongMachine('mach-16-1'),
           createMachine({
@@ -784,6 +815,7 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-14':
       return {
+        espressoPowderSchedule: 'last_run',
         machines: [
           createMachine({
             id: 'mach-14-1',
@@ -805,6 +837,7 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-13':
       return {
+        espressoPowderSchedule: 'last_run',
         machines: [
           createMachine({
             id: 'mach-13-1',
@@ -825,7 +858,7 @@ export function getStarterFloorPresets(locId) {
         inventory: makeAlwaysBringNioInventory(),
       };
     default:
-      return { machines: [], notes: '', inventory: {} };
+      return { espressoPowderSchedule: 'daily', machines: [], notes: '', inventory: {} };
   }
 }
 
@@ -838,11 +871,18 @@ export function createLocation({
   needsCart = 'unsure',
   hasFruitCheck = false,
   cleanTimerMinutes = 0,
+  espressoPowderSchedule = 'daily',
+  disabledItemIds = [],
+  enabledItemIds = [],
   machines = [],
   notes = '',
   inventory = {},
   reminders = [],
 }) {
+  const validSchedule =
+    espressoPowderSchedule === 'last_run' || espressoPowderSchedule === 'weekly'
+      ? espressoPowderSchedule
+      : 'daily';
   return {
     id,
     kind,
@@ -852,11 +892,12 @@ export function createLocation({
     needsCart,
     hasFruitCheck: Boolean(hasFruitCheck),
     cleanTimerMinutes: Number(cleanTimerMinutes) || 0,
+    espressoPowderSchedule: validSchedule,
     notes,
     notesUpdatedAt: null,
     lastCheckedAt: null,
-    enabledItemIds: [],
-    disabledItemIds: [],
+    enabledItemIds: Array.isArray(enabledItemIds) ? [...enabledItemIds] : [],
+    disabledItemIds: Array.isArray(disabledItemIds) ? [...disabledItemIds] : [],
     machines,
     inventory,
     reminders: Array.isArray(reminders) ? reminders : [],
@@ -882,10 +923,15 @@ export function createSeedLocations() {
 
   return starterFloors.map((floor) => {
     const preset = getStarterFloorPresets(floor.id);
+    const disabledItemIds = [];
+    if (floor.id !== 'loc-21-2130') disabledItemIds.push('item-skim-milk');
+    if (floor.id !== 'loc-21-2140') disabledItemIds.push('item-coconut-milk');
     return createLocation({
       ...floor,
       hasFruitCheck: Boolean(preset.hasFruitCheck || floor.id === 'loc-27' || floor.id === 'loc-28'),
       cleanTimerMinutes: preset.cleanTimerMinutes ?? (floor.id === 'loc-27' ? 30 : 0),
+      espressoPowderSchedule: preset.espressoPowderSchedule || 'daily',
+      disabledItemIds,
       machines: preset.machines,
       notes: preset.notes,
       inventory: preset.inventory,

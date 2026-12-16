@@ -401,15 +401,52 @@ async function runTests() {
     await cdp.eval(`(() => {
       const d = new Date();
       d.setDate(d.getDate() + 2);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      document.querySelector('#md-date-input').value = y + '-' + m + '-' + day;
+      document.querySelector('#md-date-input').value = (d.getMonth() + 1) + '/' + d.getDate();
       document.querySelector('#md-qty-input').value = '1';
       document.querySelector('[data-full-pick="1/2"]').click();
       document.querySelector('#milk-date-form button[type="submit"]').click();
     })()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-exp')?.textContent?.includes('2d')`));
+
+    // Verify Floor 2130 shows Skim photo cutout (skim.png) & Floor 2140 shows Coconut cutout (coconut.png) + bare 12/24 Quick Log
+    await cdp.eval(`window.location.hash = 'floor:loc-21-2130'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-skim-milk"] .milk-photo-img')?.complete && document.querySelector('[data-open-milk="item-skim-milk"] .milk-photo-img')?.naturalWidth > 0`));
+    const f2130HasCoco = await cdp.eval(`document.querySelector('[data-open-milk="item-coconut-milk"]') !== null`);
+    assert.equal(f2130HasCoco, false, 'Coconut should start hidden on Floor 2130');
+    await checkLayoutNoClipping(cdp, 'Floor 2130 Skim 375x667 Light');
+    await saveScreenshot(cdp, '07-floor2130-skim-375.png');
+
+    await cdp.eval(`window.location.hash = 'floor:loc-21-2140'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-coconut-milk"] .milk-photo-img')?.complete && document.querySelector('[data-open-milk="item-coconut-milk"] .milk-photo-img')?.naturalWidth > 0`));
+    await cdp.eval(`(() => {
+      document.querySelector('#floor-qlog-input').value = 'coconut 12/24';
+      document.querySelector('#floor-qlog-send').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-coconut-milk"] .milk-tile-badge')?.textContent?.includes('Full')`));
+    await cdp.eval(`document.querySelector('[data-open-milk="item-coconut-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#modal-body')?.textContent?.includes('Dec 24, 2026')`));
+    await cdp.eval(`document.querySelector('#mm-done').click()`);
+    await checkLayoutNoClipping(cdp, 'Floor 2140 Coconut 375x667 Light');
+    await saveScreenshot(cdp, '08-floor2140-coconut-375.png');
+
+    // Ensure Morning run selected on Home switcher before checking Floor 14 collapsed Last-run espresso card
+    await cdp.eval(`window.location.hash = 'home'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-select-run="morning"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-select-run="morning"]').click()`);
+    await cdp.eval(`window.location.hash = 'floor:loc-14'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="espresso-schedule-card"]')?.textContent?.includes('Last run')`));
+    await cdp.eval(`window.location.hash = 'floor:loc-16'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="espresso-schedule-card"]')?.textContent?.includes('Weekly')`));
+    await cdp.eval(`document.querySelector('[data-toggle-espresso-card="loc-16"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#btn-check-weekly-espresso') !== null`));
+    await cdp.eval(`document.querySelector('#btn-check-weekly-espresso').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="espresso-schedule-card"]')?.textContent?.includes('Checked this week')`));
+    await checkLayoutNoClipping(cdp, 'Floor 16 Weekly Espresso 375x667 Light');
+    await saveScreenshot(cdp, '09-floor16-weekly-375.png');
+
+    // Jump back to Floor 27 to continue checklist & photo verification
+    await cdp.eval(`window.location.hash = 'floor:loc-27'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-white-sugar"]') !== null`));
 
     // Color-coded Checklist Supplies: 1-tap check White Sugar, set Raw Sugar = Can wait (Blue), set Splenda = Needed now (Red)
     await cdp.eval(`document.querySelector('[data-toggle-supply="item-white-sugar"]').click()`);
@@ -483,7 +520,7 @@ async function runTests() {
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.2'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.5.0'`));
     const noMachineTypesBtn = await cdp.eval(`document.querySelector('#btn-go-machine-types') === null`);
     assert.equal(noMachineTypesBtn, true, 'Expected Edit Machine Types removed from Settings');
 
@@ -569,13 +606,13 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
     await saveScreenshot(cdp, '06-floor27-430-dark.png');
 
-    // Update test (2.4.2 -> 2.4.3) preserves saved data
+    // Update test (2.5.0 -> 2.5.1) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.4.2';", "const APP_VERSION = '2.4.3';");
+    swText = swText.replace("const APP_VERSION = '2.5.0';", "const APP_VERSION = '2.5.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.4.2';", "export const APP_VERSION = '2.4.3';");
+    verText = verText.replace("export const APP_VERSION = '2.5.0';", "export const APP_VERSION = '2.5.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -583,14 +620,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.3'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.5.1'`),
       12000,
-      'App did not update to Version 2.4.3'
+      'App did not update to Version 2.5.1'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
-    console.log('All v2.4.2 E2E checks passed (Quick Log v2 multi-item/typos/floor-bar/confirm, Fruit check 27/28, Color Checklist Hierarchy, Reminders, Generic Cleaning, Milk Picture Grid, Close/Reopen, Update 2.4.2 -> 2.4.3)!');
+    console.log('All v2.5.0 E2E checks passed (Skim 2130, Coconut 2140, 12/24 date formats, Espresso Last-Run 13-14 & Weekly 16-19, Quick Log v2, Close/Reopen, Update 2.5.0 -> 2.5.1)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

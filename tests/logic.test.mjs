@@ -7,10 +7,12 @@ import {
   addLocationExpiration,
   applyQuickLogCommand,
   buildCategoryMap,
+  checkAllWeeklyEspressoSupplies,
   computeAlerts,
   computeBringList,
   deleteFloorReminder,
   fillAllLocationItemsToTarget,
+  getFloorEspressoPowderSchedule,
   getFloorFinishCheck,
   getFloorRunningTimers,
   getFloorRunStatus,
@@ -22,6 +24,7 @@ import {
   getSortedChecklistItems,
   getSortedFloorReminders,
   getSupplyChecklistStatus,
+  getSupplyEffectiveSchedule,
   isItemEnabledOnLocation,
   markBringLineDelivered,
   setFloorRunStatus,
@@ -53,11 +56,11 @@ function localTime(year, month, day, hour = 10, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-test('v6 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, Fruit check on 27/28, Always Bring on 13/14, and zero counts/dates', () => {
+test('v7 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, Fruit check on 27/28, Skim on 2130, Coconut on 2140, Espresso schedules, Always Bring on 13/14, and zero counts/dates', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 6);
+  assert.equal(data.dataVersion, 7);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -350,7 +353,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 6);
+  assert.equal(upgraded.dataVersion, 7);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -389,7 +392,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 6);
+  assert.equal(upgraded.dataVersion, 7);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -408,7 +411,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 6);
+  assert.equal(upgraded.dataVersion, 7);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -752,4 +755,109 @@ test('Quick Log v2 handles multi-item sentences, dictation typos, tossing expire
   const forcedLarge = applyQuickLogCommand(data, 'added 15 oat milk to 16', now, { forceLargeQty: true });
   assert.equal(forcedLarge.ok, true);
   assert.equal(f16.inventory['item-oat-milk'].activeCount, 15);
+});
+
+test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espresso/Powders Last-Run vs Weekly schedules work cleanly across upgrades', () => {
+  const tueMorning = localTime(2026, 12, 16, 7, 30);
+  const tueEvening = localTime(2026, 12, 16, 16, 0);
+  const sunAfter3 = localTime(2026, 12, 20, 15, 5);
+
+  // Simulate upgrading existing saved v6 data to v7 without losing counts
+  const v6 = createInitialData(tueMorning);
+  v6.dataVersion = 6;
+  v6.items = v6.items.filter((i) => i.id !== 'item-skim-milk' && i.id !== 'item-coconut-milk');
+  for (const loc of v6.locations) {
+    delete loc.espressoPowderSchedule;
+    loc.disabledItemIds = [];
+  }
+  const f27v6 = v6.locations.find((l) => l.id === 'loc-27');
+  setLocationItemCount(v6, f27v6.id, 'item-whole-milk', 0.5, tueMorning);
+
+  const data = migrateData(v6);
+  assert.equal(data.dataVersion, 7);
+
+  const catMap = buildCategoryMap(data.categories);
+  const skim = data.items.find((i) => i.id === 'item-skim-milk');
+  const coconut = data.items.find((i) => i.id === 'item-coconut-milk');
+  assert.ok(skim && coconut);
+
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+  const f2130 = data.locations.find((l) => l.id === 'loc-21-2130');
+  const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
+  const f13 = data.locations.find((l) => l.id === 'loc-13');
+  const f14 = data.locations.find((l) => l.id === 'loc-14');
+  const f16 = data.locations.find((l) => l.id === 'loc-16');
+  const f17 = data.locations.find((l) => l.id === 'loc-17');
+  const f19 = data.locations.find((l) => l.id === 'loc-19');
+
+  // Existing Whole milk count preserved, Skim ONLY on 2130, Coconut ONLY on 2140
+  assert.equal(f27.inventory['item-whole-milk'].activeCount, 0.5);
+  assert.equal(isItemEnabledOnLocation(f2130, skim, catMap), true);
+  assert.equal(isItemEnabledOnLocation(f2130, coconut, catMap), false);
+  assert.equal(isItemEnabledOnLocation(f2140, coconut, catMap), true);
+  assert.equal(isItemEnabledOnLocation(f2140, skim, catMap), false);
+  assert.equal(isItemEnabledOnLocation(f27, skim, catMap), false);
+  assert.equal(isItemEnabledOnLocation(f27, coconut, catMap), false);
+
+  // Can enable Skim on Floor 27 later cleanly
+  f27.disabledItemIds = f27.disabledItemIds.filter((id) => id !== skim.id);
+  f27.enabledItemIds.push(skim.id);
+  assert.equal(isItemEnabledOnLocation(f27, skim, catMap), true);
+
+  // Quick Log bare 12/24 date format works everywhere (including date before item without triggering qty confirm)
+  const cocoLog = applyQuickLogCommand(data, 'coconut 12/24', tueMorning, { defaultLocationId: f2140.id });
+  assert.equal(cocoLog.ok, true);
+  assert.equal(f2140.expirations[0].itemId, 'item-coconut-milk');
+  assert.equal(f2140.expirations[0].date, '2026-12-24');
+
+  const skimLog = applyQuickLogCommand(data, '12/24 skin milk 1/2 full in 2130', tueMorning);
+  assert.equal(skimLog.ok, true);
+  assert.equal(f2130.inventory['item-skim-milk'].activeCount, 0.5);
+  assert.equal(f2130.expirations[0].date, '2026-12-24');
+  assert.equal(f2130.expirations[0].fullness, '1/2');
+
+  // Undo clears Skim count & date cleanly
+  assert.equal(undoQuickLogEntry(data, skimLog.entry.id), true);
+  assert.equal(f2130.inventory['item-skim-milk'].activeCount, null);
+  assert.equal(f2130.expirations.length, 0);
+
+  // Espresso & Powders schedule defaults
+  assert.equal(getFloorEspressoPowderSchedule(f13), 'last_run');
+  assert.equal(getFloorEspressoPowderSchedule(f14), 'last_run');
+  assert.equal(getFloorEspressoPowderSchedule(f16), 'weekly');
+  assert.equal(getFloorEspressoPowderSchedule(f17), 'weekly');
+  assert.equal(getFloorEspressoPowderSchedule(f19), 'weekly');
+  assert.equal(getFloorEspressoPowderSchedule(f2140), 'daily');
+
+  const vanilla = data.items.find((i) => i.id === 'item-french-vanilla');
+  assert.equal(getSupplyEffectiveSchedule(f13, vanilla), 'last_run');
+  assert.equal(getSupplyEffectiveSchedule(f16, vanilla), 'weekly');
+
+  // Floor 16 (weekly big containers): Finish Floor ignores unchecked weekly espresso/powders
+  // Fill milks & daily supplies on 16 so Morning/Daily check passes without touching weekly powders
+  for (const it of data.items) {
+    if (!isItemEnabledOnLocation(f16, it, catMap)) continue;
+    if (it.tracksExpiration) setLocationItemCount(data, f16.id, it.id, 1, tueMorning);
+    else if (getSupplyEffectiveSchedule(f16, it) !== 'weekly') toggleSupplyChecked(data, f16.id, it.id, tueMorning);
+  }
+  assert.equal(getFloorFinishCheck(data, f16.id, tueMorning, 'morning').needsWarning, false);
+
+  // Checking weekly espresso/powders on Floor 16 stays green past 3:00 PM daily reset and resets only Sunday 3:00 PM
+  const updatedIds = checkAllWeeklyEspressoSupplies(data, f16.id, tueMorning);
+  assert.ok(updatedIds.length > 0);
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f16, vanilla), vanilla, tueMorning, { location: f16 }), 'ok');
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f16, vanilla), vanilla, tueEvening, { location: f16 }), 'ok');
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f16, vanilla), vanilla, sunAfter3, { location: f16 }), null);
+
+  // Floors 13 & 14 (Last run): Morning run ignores unchecked daily espresso/powders if not alwaysBring
+  f13.inventory['item-french-vanilla'].alwaysBring = false;
+  for (const it of data.items) {
+    if (!isItemEnabledOnLocation(f13, it, catMap)) continue;
+    if (it.tracksExpiration) setLocationItemCount(data, f13.id, it.id, 1, tueMorning);
+    else if (getSupplyEffectiveSchedule(f13, it) === 'daily' && !getLocationItemEntry(f13, it).alwaysBring) {
+      toggleSupplyChecked(data, f13.id, it.id, tueMorning);
+    }
+  }
+  assert.equal(getFloorFinishCheck(data, f13.id, tueMorning, 'morning').needsWarning, false);
+  assert.equal(getFloorFinishCheck(data, f13.id, tueMorning, 'finishing').needsWarning, true);
 });

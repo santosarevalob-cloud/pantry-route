@@ -11,7 +11,7 @@
  * are NEVER deleted by an update.
  */
 
-const APP_VERSION = '2.4.2';
+const APP_VERSION = '2.5.0';
 const CACHE_PREFIX = 'pantry-route-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 
@@ -26,9 +26,11 @@ const APP_ASSETS = [
   './icons/icon-512.png',
   './icons/milks/whole.png',
   './icons/milks/2pct.png',
+  './icons/milks/skim.png',
   './icons/milks/oat.png',
   './icons/milks/almond.png',
   './icons/milks/soy.png',
+  './icons/milks/coconut.png',
   './icons/milks/half.png',
   './js/version.js',
   './js/dates.js',

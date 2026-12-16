@@ -10,9 +10,11 @@ function detectMilkVariant(item) {
   const name = String(item?.name || '').toLowerCase();
   if (id.includes('whole') || name.includes('whole')) return 'whole';
   if (id.includes('2pct') || name.includes('2%')) return '2pct';
+  if (id.includes('skim') || name.includes('skim') || name.includes('fat free') || name.includes('nonfat')) return 'skim';
   if (id.includes('oat') || name.includes('oat')) return 'oat';
   if (id.includes('almond') || name.includes('almond')) return 'almond';
   if (id.includes('soy') || name.includes('soy')) return 'soy';
+  if (id.includes('coconut') || name.includes('coconut')) return 'coconut';
   if (id.includes('half') || name.includes('half')) return 'half';
   return 'custom';
 }
@@ -23,7 +25,7 @@ function makeShortLabel(name) {
   return cleaned.slice(0, 6).toUpperCase();
 }
 
-const BUILT_IN_PHOTOS = new Set(['whole', '2pct', 'oat', 'almond', 'soy', 'half']);
+const BUILT_IN_PHOTOS = new Set(['whole', '2pct', 'skim', 'oat', 'almond', 'soy', 'coconut', 'half']);
 
 export function getMilkGraphicHtml(item, size = 68) {
   const variant = detectMilkVariant(item);
