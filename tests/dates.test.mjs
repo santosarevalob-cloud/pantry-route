@@ -7,6 +7,7 @@ import {
   daysUntilDate,
   getBackupReminderStatus,
   getDefaultRunId,
+  getFloorCleanTimerStatus,
   getLocalDateString,
   getLocalWeekKey,
   getMachineTaskTimerStatus,
@@ -14,8 +15,11 @@ import {
   getWorkdayWeekKey,
   isAfterWorkdayReset,
   isDailyCleanDone,
+  isFinishingCleanDone,
   isFriday,
+  isFruitCheckDone,
   isMachineTaskDone,
+  isMorningCleanDone,
   isTwiceDailyTaskDone,
   isWeeklyCleanDone,
   parseLocalDateString,
@@ -210,4 +214,35 @@ test('getMachineTaskTimerStatus tracks 30-minute cleaning countdown and clears w
   task.lastDoneAt = thirtyMinLater.toISOString();
   task.lastDoneDate = getLocalDateString(thirtyMinLater);
   assert.equal(getMachineTaskTimerStatus(task, thirtyMinLater), null);
+});
+
+test('generic Morning clean, Last run clean, Weekly fruit check, and 30m floor clean timer work across 3 PM & Sunday resets', () => {
+  const tueMorning = localTime(2026, 12, 15, 7, 0, 0);
+  const tueBefore3 = localTime(2026, 12, 15, 14, 59, 0);
+  const tueAfter3 = localTime(2026, 12, 15, 15, 1, 0);
+  const sunBefore3 = localTime(2026, 12, 20, 14, 0, 0);
+  const sunAfter3 = localTime(2026, 12, 20, 15, 5, 0);
+
+  const cleaningEntry = {
+    lastMorningDate: getWorkdayDateString(tueMorning),
+    lastFinishingDate: getWorkdayDateString(tueMorning),
+    lastFruitWeekKey: getWorkdayWeekKey(tueMorning),
+    timerStartedAt: tueMorning.toISOString(),
+  };
+
+  assert.equal(isMorningCleanDone(cleaningEntry, tueBefore3), true);
+  assert.equal(isFinishingCleanDone(cleaningEntry, tueBefore3), true);
+  assert.equal(isMorningCleanDone(cleaningEntry, tueAfter3), false);
+  assert.equal(isFinishingCleanDone(cleaningEntry, tueAfter3), false);
+
+  // Weekly fruit stays done all week until Sunday 3:00 PM reset
+  assert.equal(isFruitCheckDone(cleaningEntry, sunBefore3), true);
+  assert.equal(isFruitCheckDone(cleaningEntry, sunAfter3), false);
+
+  const floor = { cleanTimerMinutes: 30 };
+  const running = getFloorCleanTimerStatus(cleaningEntry, floor, localTime(2026, 12, 15, 7, 10, 0));
+  assert.equal(running.isReady, false);
+  assert.equal(running.remainingMinutes, 20);
+  const ready = getFloorCleanTimerStatus(cleaningEntry, floor, localTime(2026, 12, 15, 7, 30, 0));
+  assert.equal(ready.isReady, true);
 });

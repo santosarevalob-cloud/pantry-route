@@ -361,7 +361,78 @@ function upgradeFromV4ToV5(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v5.
+ * Upgrades v5 data to v6:
+ * - Adds weekly fruit check for Floors 27 & 28 (`hasFruitCheck`).
+ * - Adds clean 30m floor timer on Floor 27 without showing specific machine brands.
+ * - Converts non-milk legacy low/out counts to color-coded checklist status (`now` | `next` | `wait` | `ok`).
+ * - Migrates machine Morning/Finishing/timer state into `cleaning[locId]` and initializes `reminders: []`.
+ */
+function upgradeFromV5ToV6(input) {
+  const now = new Date();
+  const workdayStr = getWorkdayDateString(now);
+  const itemsById = new Map((input.items || []).map((it) => [it.id, it]));
+
+  if (!input.cleaning || typeof input.cleaning !== 'object') {
+    input.cleaning = {};
+  }
+
+  for (const loc of input.locations || []) {
+    if (loc.hasFruitCheck === undefined) {
+      loc.hasFruitCheck = loc.id === 'loc-27' || loc.id === 'loc-28';
+    }
+    if (loc.cleanTimerMinutes === undefined && loc.id === 'loc-27') {
+      loc.cleanTimerMinutes = 30;
+    }
+    if (!Array.isArray(loc.reminders)) {
+      loc.reminders = [];
+    }
+
+    // Carry forward any previous machine cleaning completion or running 30m timer cleanly
+    if (!input.cleaning[loc.id]) input.cleaning[loc.id] = {};
+    const cEntry = input.cleaning[loc.id];
+    for (const m of loc.machines || []) {
+      for (const t of m.tasks || []) {
+        if (t.startedAt && !cEntry.timerStartedAt) {
+          cEntry.timerStartedAt = t.startedAt;
+        }
+        if (t.lastDoneMorningDate && !cEntry.lastMorningDate) {
+          cEntry.lastMorningDate = t.lastDoneMorningDate;
+          cEntry.lastMorningAt = t.lastDoneAt || null;
+        }
+        if (t.lastDoneFinishingDate && !cEntry.lastFinishingDate) {
+          cEntry.lastFinishingDate = t.lastDoneFinishingDate;
+          cEntry.lastFinishingAt = t.lastDoneAt || null;
+        }
+      }
+    }
+
+    // Upgrade existing non-milk counts into clean checklist priority flags
+    if (loc.inventory && typeof loc.inventory === 'object') {
+      for (const [itemId, entry] of Object.entries(loc.inventory)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const itemDef = itemsById.get(itemId);
+        if (itemDef && !itemDef.tracksExpiration && entry.checkStatus === undefined) {
+          const cnt = entry.activeCount !== undefined ? entry.activeCount : entry.count;
+          if (cnt === 0) {
+            entry.checkStatus = 'now';
+          } else if (cnt !== null && cnt !== undefined) {
+            const lowAt = itemDef.trackMode === 'level' ? 0.25 : Number(entry.activeLowAt ?? entry.lowAt ?? 1);
+            if (Number(cnt) <= lowAt) {
+              entry.checkStatus = 'next';
+            } else {
+              entry.checkStatus = 'ok';
+              entry.checkedWorkday = workdayStr;
+            }
+          }
+        }
+      }
+    }
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v6.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -382,6 +453,9 @@ export function migrateData(raw) {
   }
   if (version < 5) {
     input = upgradeFromV4ToV5(input);
+  }
+  if (version < 6) {
+    input = upgradeFromV5ToV6(input);
   }
 
   const base = createInitialData();
@@ -525,14 +599,39 @@ export function migrateData(raw) {
             active: loc.active !== undefined ? Boolean(loc.active) : true,
             inactiveNote: typeof loc.inactiveNote === 'string' ? loc.inactiveNote : '',
             needsCart: VALID_CART_VALUES.has(loc.needsCart) ? loc.needsCart : 'unsure',
+            hasFruitCheck:
+              loc.hasFruitCheck !== undefined
+                ? Boolean(loc.hasFruitCheck)
+                : loc.id === 'loc-27' || loc.id === 'loc-28',
+            cleanTimerMinutes:
+              Number.isFinite(Number(loc.cleanTimerMinutes)) && Number(loc.cleanTimerMinutes) > 0
+                ? Math.floor(Number(loc.cleanTimerMinutes))
+                : loc.id === 'loc-27'
+                ? 30
+                : null,
             machines,
             notes: typeof loc.notes === 'string' ? loc.notes : '',
           });
 
           fresh.notesUpdatedAt = typeof loc.notesUpdatedAt === 'string' ? loc.notesUpdatedAt : null;
           fresh.lastCheckedAt = typeof loc.lastCheckedAt === 'string' ? loc.lastCheckedAt : null;
+          fresh.enabledItemIds = Array.isArray(loc.enabledItemIds)
+            ? loc.enabledItemIds.filter((id) => typeof id === 'string')
+            : [];
           fresh.disabledItemIds = Array.isArray(loc.disabledItemIds)
             ? loc.disabledItemIds.filter((id) => typeof id === 'string')
+            : [];
+          fresh.reminders = Array.isArray(loc.reminders)
+            ? loc.reminders
+                .filter((r) => r && typeof r.id === 'string' && typeof r.text === 'string')
+                .map((r) => ({
+                  id: r.id,
+                  text: r.text.trim() || 'Reminder',
+                  priority: r.priority === 'now' || r.priority === 'wait' ? r.priority : 'next',
+                  done: Boolean(r.done),
+                  createdAt: typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
+                  doneAt: typeof r.doneAt === 'string' ? r.doneAt : null,
+                }))
             : [];
 
           if (loc.inventory && typeof loc.inventory === 'object') {
@@ -575,6 +674,17 @@ export function migrateData(raw) {
                 alertSnoozedWorkday:
                   typeof entry.alertSnoozedWorkday === 'string' && entry.alertSnoozedWorkday
                     ? entry.alertSnoozedWorkday
+                    : null,
+                checkStatus:
+                  entry.checkStatus === 'now' ||
+                  entry.checkStatus === 'next' ||
+                  entry.checkStatus === 'wait' ||
+                  entry.checkStatus === 'ok'
+                    ? entry.checkStatus
+                    : null,
+                checkedWorkday:
+                  typeof entry.checkedWorkday === 'string' && entry.checkedWorkday
+                    ? entry.checkedWorkday
                     : null,
               };
             }
@@ -666,6 +776,7 @@ export function migrateData(raw) {
     cleaning,
     bringPickedUp,
     contacts,
+    quickLog: Array.isArray(input.quickLog) ? input.quickLog.slice(0, 12) : [],
   };
 }
 

@@ -1,9 +1,10 @@
 import { APP_VERSION, DATA_VERSION } from './version.js';
-import { formatLocalDateTime } from './dates.js';
+import { formatLocalDateTime, getBackupReminderStatus } from './dates.js';
 import {
   buildCategoryMap,
   formatLocationTitle,
   generateId,
+  isItemEnabledOnLocation,
 } from './logic.js';
 import {
   BRING_TIMINGS,
@@ -41,6 +42,7 @@ export function renderMoreScreen({ state, now, navigate }) {
   const lastBackupText = state.lastBackupAt
     ? formatLocalDateTime(state.lastBackupAt, now)
     : 'Never';
+  const backupStatus = getBackupReminderStatus(state.lastBackupAt, state.createdAt, now, 7);
 
   return {
     title: 'More',
@@ -62,7 +64,7 @@ export function renderMoreScreen({ state, now, navigate }) {
         <button type="button" class="list-row-btn" id="more-go-settings">
           <div class="list-row-main">
             <div class="list-row-title">Settings</div>
-            <div class="small muted">Floors, items, machines, rules, backup & version</div>
+            <div class="small muted">Floors, items, rules, backup &amp; version${backupStatus.overdue ? ' • Backup reminder' : ''}</div>
           </div>
           <span aria-hidden="true" style="font-size:1.3rem;font-weight:700;color:var(--text-muted)">›</span>
         </button>
@@ -239,11 +241,28 @@ export function renderSettingsScreen({
     `
     : '';
 
+  const backupStatus = getBackupReminderStatus(state.lastBackupAt, state.createdAt, now, 7);
+  const backupAlertHtml = backupStatus.overdue
+    ? `
+      <div class="banner banner-orange" data-testid="backup-reminder">
+        <div class="banner-title">Backup reminder</div>
+        <div class="small">${
+          backupStatus.neverBackedUp
+            ? 'Save a backup file to protect your pantry data (more than 7 days since setup).'
+            : `Last backup was ${backupStatus.daysAgo} days ago (${escapeHtml(formatLocalDateTime(state.lastBackupAt, now))}).`
+        }</div>
+        <button type="button" class="btn btn-secondary btn-compact" id="btn-backup-banner">Save Backup Now</button>
+      </div>
+    `
+    : '';
+
   return {
     title: 'Settings',
     subtitle: `Version ${APP_VERSION}`,
     backTo: 'more',
     html: `
+      ${backupAlertHtml}
+
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Setup & Lists</h3>
         <button type="button" class="list-row-btn" id="btn-go-floors">
@@ -258,14 +277,6 @@ export function renderSettingsScreen({
           <div class="list-row-main">
             <div class="list-row-title">Edit Items & Categories</div>
             <div class="small muted">${state.items.length} items across ${state.categories.length} categories</div>
-          </div>
-          <span aria-hidden="true" style="font-size:1.3rem;font-weight:700">›</span>
-        </button>
-
-        <button type="button" class="list-row-btn" id="btn-go-machine-types">
-          <div class="list-row-main">
-            <div class="list-row-title">Edit Machine Types</div>
-            <div class="small muted">${state.machineTypes.length} machine types</div>
           </div>
           <span aria-hidden="true" style="font-size:1.3rem;font-weight:700">›</span>
         </button>
@@ -304,7 +315,7 @@ export function renderSettingsScreen({
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Backup & Restore</h3>
         <div class="small muted">Last backup: <strong>${escapeHtml(lastBackupText)}</strong></div>
-        <div class="small muted">Saves one file containing all floors, machines, counts, levels, expiration dates, cleaning logs, items, and contacts.</div>
+        <div class="small muted">Saves one file containing all floors, counts, expiration dates, cleaning logs, reminders, items, and contacts.</div>
         <button type="button" class="btn btn-primary btn-block" id="btn-backup-now">Save Backup File</button>
         <button type="button" class="btn btn-secondary btn-block" id="btn-restore-pick">Restore from Backup File</button>
         <input type="file" id="restore-file-input" class="sr-only-input" accept=".json,application/json">
@@ -322,7 +333,9 @@ export function renderSettingsScreen({
     bind(root) {
       root.querySelector('#btn-go-floors').addEventListener('click', () => navigate('settings-floors'));
       root.querySelector('#btn-go-items').addEventListener('click', () => navigate('settings-items'));
-      root.querySelector('#btn-go-machine-types').addEventListener('click', () => navigate('settings-machine-types'));
+      root.querySelector('#btn-backup-banner')?.addEventListener('click', () => {
+        root.querySelector('#btn-backup-now')?.click();
+      });
 
       const setExpDays = async (nextVal) => {
         state.settings.expiringSoonDays = Math.max(0, Math.floor(Number(nextVal) || 0));
@@ -745,29 +758,19 @@ export function renderEditFloorScreen({
 
       const rows = catItems
         .map((item) => {
-          const needsMachine = Boolean(item.requiresMachine || cat.requiresMachine || cat.requiresEspresso);
-          const usedByMachine = floor.machines.some(
-            (m) => Array.isArray(m.usedItemIds) && m.usedItemIds.includes(item.id)
-          );
-          const lockedNoMachine = needsMachine && !usedByMachine;
-          const isTurnedOn = !floor.disabledItemIds.includes(item.id);
+          const isEnabled = isItemEnabledOnLocation(floor, item, categoryMap);
 
           return `
             <label class="switch-row" style="padding:8px 0;border-bottom:1px solid var(--border)">
               <div>
                 <div style="font-weight:700">${escapeHtml(item.name)}</div>
-                ${
-                  lockedNoMachine
-                    ? `<div class="small muted">Hidden — no machine on this floor uses it</div>`
-                    : `<div class="small muted">${escapeHtml(item.unit || 'units')}</div>`
-                }
+                <div class="small muted">${escapeHtml(item.unit || 'units')}</div>
               </div>
               <input
                 type="checkbox"
                 class="switch-input"
                 data-floor-item-toggle="${escapeHtml(item.id)}"
-                ${isTurnedOn && !lockedNoMachine ? 'checked' : ''}
-                ${lockedNoMachine ? 'disabled' : ''}
+                ${isEnabled ? 'checked' : ''}
               >
             </label>
           `;
@@ -816,17 +819,30 @@ export function renderEditFloorScreen({
           </select>
         </div>
 
+        <label class="switch-row">
+          <div>
+            <div class="field-label">Weekly fruit check</div>
+            <div class="small muted">Shows a weekly fruit check task on this floor.</div>
+          </div>
+          <input id="ef-fruit" type="checkbox" class="switch-input" ${floor.hasFruitCheck ? 'checked' : ''}>
+        </label>
+
+        <div class="field">
+          <label class="field-label" for="ef-timer">Clean timer (minutes, 0 = none)</label>
+          <input id="ef-timer" type="text" inputmode="numeric" pattern="[0-9]*" class="input" value="${Number(floor.cleanTimerMinutes) || 0}" placeholder="0 or 30">
+        </div>
+
         <button type="submit" class="btn btn-primary btn-block">Save Floor Details</button>
       </form>
 
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Items Used on This Floor</h3>
-        <div class="small muted">Machine items hide automatically when no machine on this floor uses them. You can edit machines directly on the Floor Checklist.</div>
+        <div class="small muted">Turn items on or off for this floor.</div>
         ${itemTogglesHtml}
       </section>
 
       <div class="card card-stack">
-        <button type="button" class="btn btn-secondary btn-block" id="btn-open-checklist">Open Floor Checklist & Machines</button>
+        <button type="button" class="btn btn-secondary btn-block" id="btn-open-checklist">Open Floor Checklist</button>
         <button type="button" class="btn btn-danger btn-block" id="btn-delete-floor">Delete This Floor</button>
       </div>
     `,
@@ -840,6 +856,9 @@ export function renderEditFloorScreen({
         floor.active = root.querySelector('#ef-active').checked;
         floor.inactiveNote = root.querySelector('#ef-inactive-note').value.trim();
         floor.needsCart = root.querySelector('#ef-cart').value;
+        floor.hasFruitCheck = Boolean(root.querySelector('#ef-fruit').checked);
+        const rawTimer = root.querySelector('#ef-timer').value.replace(/[^0-9]/g, '');
+        floor.cleanTimerMinutes = rawTimer ? Math.max(0, Number(rawTimer)) : 0;
 
         await commit();
         showToast('Floor saved');
@@ -849,18 +868,18 @@ export function renderEditFloorScreen({
       root.querySelectorAll('[data-floor-item-toggle]').forEach((input) => {
         input.addEventListener('change', async () => {
           const itemId = input.dataset.floorItemToggle;
-          const item = state.items.find((i) => i.id === itemId);
-          const cat = categoryMap.get(item?.categoryId);
-          const needsMachine = Boolean(item?.requiresMachine || cat?.requiresMachine || cat?.requiresEspresso);
-          const usedByMachine = floor.machines.some(
-            (m) => Array.isArray(m.usedItemIds) && m.usedItemIds.includes(itemId)
-          );
-          if (needsMachine && !usedByMachine) return;
+          if (!Array.isArray(floor.enabledItemIds)) floor.enabledItemIds = [];
 
           if (input.checked) {
             floor.disabledItemIds = floor.disabledItemIds.filter((id) => id !== itemId);
-          } else if (!floor.disabledItemIds.includes(itemId)) {
-            floor.disabledItemIds.push(itemId);
+            if (!floor.enabledItemIds.includes(itemId)) {
+              floor.enabledItemIds.push(itemId);
+            }
+          } else {
+            floor.enabledItemIds = floor.enabledItemIds.filter((id) => id !== itemId);
+            if (!floor.disabledItemIds.includes(itemId)) {
+              floor.disabledItemIds.push(itemId);
+            }
           }
           await commit();
         });

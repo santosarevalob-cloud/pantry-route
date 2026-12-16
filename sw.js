@@ -11,7 +11,7 @@
  * are NEVER deleted by an update.
  */
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const CACHE_PREFIX = 'pantry-route-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 

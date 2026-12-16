@@ -3,30 +3,43 @@ import assert from 'node:assert/strict';
 
 import { createInitialData } from '../js/seed-data.js';
 import {
+  addFloorReminder,
   addLocationExpiration,
+  applyQuickLogCommand,
   buildCategoryMap,
   computeAlerts,
   computeBringList,
+  deleteFloorReminder,
   fillAllLocationItemsToTarget,
   getFloorFinishCheck,
   getFloorRunningTimers,
   getFloorRunStatus,
   getItemStockStatus,
   getLocationItemEntry,
+  getLocationStatusSummary,
   getRecommendedResumeFloor,
   getReserveStockStatus,
+  getSortedChecklistItems,
+  getSortedFloorReminders,
+  getSupplyChecklistStatus,
   isItemEnabledOnLocation,
   markBringLineDelivered,
   setFloorRunStatus,
   setLocationItemConfig,
   setLocationItemCount,
   setLocationReserveCount,
+  setSupplyPriority,
   snoozeLowAlertUntilNextDay,
-  startMachineTaskTimer,
+  startFloorCleanTimer,
   stepLocationItemCount,
   syncWorkdayRollover,
-  toggleMachineTask,
+  toggleFinishingClean,
+  toggleFloorReminderDone,
+  toggleFruitCheck,
+  toggleMorningClean,
+  toggleSupplyChecked,
   undoBringLineDelivered,
+  undoQuickLogEntry,
   unsnoozeLowAlert,
 } from '../js/logic.js';
 import {
@@ -34,17 +47,17 @@ import {
   migrateData,
   validateBackupPayload,
 } from '../js/storage.js';
-import { isMachineTaskDone } from '../js/dates.js';
+import { isFinishingCleanDone, isFruitCheckDone, isMorningCleanDone } from '../js/dates.js';
 
 function localTime(year, month, day, hour = 10, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-test('v5 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, preloaded machines, Always Bring on 13/14, and zero counts/dates', () => {
+test('v6 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, Fruit check on 27/28, Always Bring on 13/14, and zero counts/dates', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 5);
+  assert.equal(data.dataVersion, 6);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -80,16 +93,14 @@ test('v5 initial seed data sets route order, default 3-day window, Milk target 1
   const teaCat = data.categories.find((c) => c.name === 'Tea');
   assert.equal(data.items.filter((i) => i.categoryId === teaCat.id).length, 0);
 
-  // Machine preloads & unconfirmed flag
   const f27 = data.locations.find((l) => l.name === '27');
-  assert.equal(f27.machines.length, 2);
-  assert.equal(f27.machines[0].confirmed, false);
-  assert.equal(f27.machines[0].tasks[0].minutes, 30);
-  assert.deepEqual(f27.machines[1].usedItemIds, ['item-compass-emblem']);
+  const f28 = data.locations.find((l) => l.name === '28');
+  assert.equal(f27.hasFruitCheck, true);
+  assert.equal(f28.hasFruitCheck, true);
+  assert.equal(f27.cleanTimerMinutes, 30);
 
   const f19 = data.locations.find((l) => l.name === '19');
-  assert.equal(f19.machines.length, 3);
-  assert.equal(f19.machines[0].tasks.length, 2); // twice-daily rinse + Friday brewer cleaning
+  assert.equal(f19.hasFruitCheck, false);
 
   const f18 = data.locations.find((l) => l.name === '18');
   assert.equal(f18.machines.length, 0);
@@ -224,18 +235,23 @@ test('Always Bring items appear under Finishing (12:00 PM) on Bring List every d
   assert.equal(f2140, undefined); // 2140 NIO supplies are counted normally, not Always Bring
 });
 
-test('machine task toggle and expiration fullness work cleanly', () => {
+test('generic Morning clean, Finishing clean, Weekly fruit check, and expiration fullness work cleanly', () => {
   const morning = localTime(2026, 12, 15, 8, 0);
   const data = createInitialData(morning);
-  const f19 = data.locations.find((l) => l.name === '19');
-  const dejong = f19.machines[0];
-  const rinseTask = dejong.tasks[0];
-
-  toggleMachineTask(data, f19.id, dejong.id, rinseTask.id, morning);
-  assert.equal(isMachineTaskDone(rinseTask, localTime(2026, 12, 15, 14, 0)), true);
-  assert.equal(isMachineTaskDone(rinseTask, localTime(2026, 12, 15, 20, 0)), false);
-
   const f27 = data.locations.find((l) => l.name === '27');
+
+  toggleMorningClean(data, f27.id, morning);
+  assert.equal(isMorningCleanDone(data.cleaning[f27.id], localTime(2026, 12, 15, 14, 0)), true);
+  assert.equal(isMorningCleanDone(data.cleaning[f27.id], localTime(2026, 12, 15, 15, 5)), false);
+  assert.equal(isFinishingCleanDone(data.cleaning[f27.id], localTime(2026, 12, 15, 12, 0)), false);
+
+  toggleFinishingClean(data, f27.id, localTime(2026, 12, 15, 12, 15));
+  assert.equal(isFinishingCleanDone(data.cleaning[f27.id], localTime(2026, 12, 15, 14, 30)), true);
+
+  toggleFruitCheck(data, f27.id, morning);
+  assert.equal(isFruitCheckDone(data.cleaning[f27.id], localTime(2026, 12, 18, 12, 0)), true);
+  assert.equal(isFruitCheckDone(data.cleaning[f27.id], localTime(2026, 12, 20, 15, 5)), false);
+
   const exp = addLocationExpiration(data, f27.id, 'item-whole-milk', '2026-12-19', 1, '1/2', morning);
   assert.equal(exp.fullness, '1/2');
 });
@@ -334,7 +350,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 5);
+  assert.equal(upgraded.dataVersion, 6);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -344,11 +360,12 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.ok(upgraded.items.some((i) => i.name === 'Earl Grey'));
   assert.ok(upgraded.items.some((i) => i.id === 'item-whole-milk' && i.name === 'Whole'));
 
-  // Preserved user's counts, targets, notes, expirations, cleaning, contacts
+  // Preserved user's counts, targets, notes, expirations, cleaning, contacts, and v6 checklist upgrade
   const f27 = upgraded.locations.find((l) => l.id === 'loc-27');
+  assert.equal(f27.hasFruitCheck, true);
   assert.equal(f27.inventory['item-whole-milk'].activeCount, 1);
   assert.equal(f27.inventory['item-whole-milk'].activeTarget, 4);
-  assert.equal(f27.inventory['item-custom-tea'].activeCount, 2);
+  assert.equal(f27.inventory['item-custom-tea'].checkStatus, 'ok');
   assert.equal(f27.notes, 'Old note on 27');
   assert.equal(f27.expirations[0].date, '2026-12-17');
   assert.ok(f27.machines[0].notes.includes('Super Espresso'));
@@ -372,7 +389,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 5);
+  assert.equal(upgraded.dataVersion, 6);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -391,7 +408,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 5);
+  assert.equal(upgraded.dataVersion, 6);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -407,20 +424,18 @@ test('floor walk tracks Morning/Finishing runs separately and supports pausing F
   const data = createInitialData(t630);
   const f27 = data.locations.find((l) => l.id === 'loc-27');
   const f28 = data.locations.find((l) => l.id === 'loc-28');
-  const nespresso27 = f27.machines[0];
-  const task30 = nespresso27.tasks[0];
 
-  // Start 30-min timer on Floor 27 and pause Floor 27
-  const timer = startMachineTaskTimer(data, f27.id, nespresso27.id, task30.id, 'morning', t630);
+  // Start generic 30-min timer on Floor 27 and pause Floor 27
+  const timer = startFloorCleanTimer(data, f27.id, 'morning', t630);
   assert.ok(timer);
   assert.equal(getFloorRunStatus(data, f27.id, 'morning', t645), 'in_progress');
   assert.equal(getFloorRunStatus(data, f27.id, 'finishing', t645), 'not_started');
 
-  // Recommended resume floor skips waiting timer if needed or finds next un-started floor (28) while timer is not ready
+  // Recommended resume floor moves to Floor 28 while Floor 27 timer is running
   assert.equal(getRecommendedResumeFloor(data, 'morning', t645).id, f28.id);
 
   // At 7:00 AM timer is ready, so Floor 27 bubbles back to top!
-  assert.equal(getFloorRunningTimers(f27, t700)[0].isReady, true);
+  assert.equal(getFloorRunningTimers(f27, t700, data)[0].isReady, true);
   assert.equal(getRecommendedResumeFloor(data, 'morning', t700).id, f27.id);
 
   // Next day resets walk status automatically
@@ -533,4 +548,101 @@ test('3:00 PM rollover resets floor walks and cart checkmarks without erasing sh
   assert.deepEqual(data.bringPickedUp, {});
   assert.equal(f27.inventory['item-whole-milk'].activeCount, 0.5);
   assert.equal(f27.expirations.length, 1);
+});
+
+test('supply checklist color hierarchy (Red > Orange > Blue > Gray > Green), daily reset of Checked only, and floor reminders', () => {
+  const morning = localTime(2026, 12, 15, 8, 0);
+  const after3pm = localTime(2026, 12, 15, 15, 5);
+  const data = createInitialData(morning);
+  const catMap = buildCategoryMap(data.categories);
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+
+  const whiteSugar = data.items.find((i) => i.id === 'item-white-sugar');
+  const splenda = data.items.find((i) => i.id === 'item-splenda');
+  const rawSugar = data.items.find((i) => i.id === 'item-raw-sugar');
+
+  setSupplyPriority(data, f27.id, rawSugar.id, 'wait', morning);
+  setSupplyPriority(data, f27.id, splenda.id, 'now', morning);
+  toggleSupplyChecked(data, f27.id, whiteSugar.id, morning); // 'ok'
+
+  const sorted = getSortedChecklistItems(f27, [whiteSugar, rawSugar, splenda], morning);
+  assert.deepEqual(
+    sorted.map((i) => i.id),
+    ['item-splenda', 'item-raw-sugar', 'item-white-sugar']
+  );
+
+  // Add sorted reminders
+  const remWait = addFloorReminder(data, f27.id, 'Clean cabinet later', 'wait', morning);
+  const remNow = addFloorReminder(data, f27.id, 'Bring extra stirrers', 'now', morning);
+  const sortedRems = getSortedFloorReminders(f27);
+  assert.equal(sortedRems[0].id, remNow.id);
+  assert.equal(sortedRems[1].id, remWait.id);
+
+  // Alerts count Red + Orange (1 supply 'now' + 1 reminder 'now' = 2) and separates 'wait'
+  const alerts = computeAlerts(data, morning);
+  assert.equal(alerts.checklistNow.length, 1);
+  assert.equal(alerts.remindersNow.length, 1);
+  assert.equal(alerts.checklistWait.length, 1);
+  assert.equal(alerts.remindersWait.length, 1);
+  assert.equal(alerts.totalCount, 2);
+  assert.equal(alerts.waitCount, 2);
+  assert.equal(getLocationStatusSummary(f27, data.items, catMap, alerts, morning).color, 'red');
+
+  // After 3 PM: Checked ('ok') resets to unchecked (null), while Needed now ('now') and Can wait ('wait') stay active!
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f27, whiteSugar), whiteSugar, after3pm), null);
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f27, splenda), splenda, after3pm), 'now');
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f27, rawSugar), rawSugar, after3pm), 'wait');
+
+  // Bring List delivers supply & reminder cleanly with Undo
+  const bring = computeBringList(data, morning);
+  assert.equal(bring.canWaitLines.length, 2);
+  const snap = markBringLineDelivered(data, f27.id, splenda.id, { isChecklistSupply: true }, morning);
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f27, splenda), splenda, morning), 'ok');
+  undoBringLineDelivered(data, snap);
+  assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f27, splenda), splenda, morning), 'now');
+
+  toggleFloorReminderDone(data, f27.id, remNow.id, morning);
+  assert.equal(remNow.done, true);
+  assert.equal(deleteFloorReminder(data, f27.id, remWait.id), true);
+});
+
+test('Quick Log parses natural offline commands (milk, supplies, cleaning, fruit, reminders) and supports full Undo', () => {
+  const now = localTime(2026, 12, 15, 9, 0);
+  const data = createInitialData(now);
+  const f27 = data.locations.find((l) => l.name === '27');
+  const f16 = data.locations.find((l) => l.name === '16');
+  const f28 = data.locations.find((l) => l.name === '28');
+
+  // "replaced whole milk in 27"
+  const res1 = applyQuickLogCommand(data, 'replaced whole milk in 27', now);
+  assert.equal(res1.ok, true);
+  assert.equal(getLocationItemEntry(f27, { id: 'item-whole-milk' }).activeCount, 1);
+
+  // Undo restores Whole Milk back to null
+  assert.equal(undoQuickLogEntry(data, res1.entry.id), true);
+  assert.equal(getLocationItemEntry(f27, { id: 'item-whole-milk' }).activeCount, null);
+
+  // "added oat milk to 16" & "added 2 oat milk to 16"
+  const res2 = applyQuickLogCommand(data, 'added oat milk to 16', now);
+  assert.equal(res2.ok, true);
+  assert.equal(getLocationItemEntry(f16, { id: 'item-oat-milk' }).activeCount, 1);
+  const res3 = applyQuickLogCommand(data, 'added 2 oat milk to 16', now);
+  assert.equal(res3.ok, true);
+  assert.equal(getLocationItemEntry(f16, { id: 'item-oat-milk' }).activeCount, 3);
+
+  // "replaced 2% in 28" does not confuse 2% with floor 2
+  const res2pct = applyQuickLogCommand(data, 'replaced 2% in 28', now);
+  assert.equal(res2pct.ok, true);
+  assert.equal(getLocationItemEntry(f28, { id: 'item-2pct-milk' }).activeCount, 1);
+
+  // Supply priority via chat + fruit check + reminder fallback
+  assert.equal(applyQuickLogCommand(data, 'need white sugar now on 27', now).ok, true);
+  assert.equal(f27.inventory['item-white-sugar'].checkStatus, 'now');
+  assert.equal(applyQuickLogCommand(data, 'fruit checked on 27', now).ok, true);
+  assert.equal(isFruitCheckDone(data.cleaning[f27.id], now), true);
+  assert.equal(applyQuickLogCommand(data, 'need honey now on 28', now).ok, true);
+  assert.equal(f28.reminders[0].priority, 'now');
+
+  // Missing floor returns helpful ok: false without modifying data
+  assert.equal(applyQuickLogCommand(data, 'replaced whole milk', now).ok, false);
 });

@@ -346,7 +346,7 @@ async function init() {
     const activeTag = document.activeElement?.tagName;
     const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
     const hasRunningTimers = Boolean(
-      appState?.locations?.some((loc) => loc.active && getFloorRunningTimers(loc, now).length > 0)
+      appState?.locations?.some((loc) => loc.active && getFloorRunningTimers(loc, now, appState).length > 0)
     );
     if (
       nowDateStr !== lastRenderedDateStr ||

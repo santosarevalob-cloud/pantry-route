@@ -238,6 +238,52 @@ export function isWeeklyCleanDone(cleaningEntry, now = new Date()) {
   return cleaningEntry.lastWeeklyWeekKey === getWorkdayWeekKey(now);
 }
 
+export function isMorningCleanDone(cleaningEntry, now = new Date()) {
+  if (!cleaningEntry || !cleaningEntry.lastMorningDate) return false;
+  return cleaningEntry.lastMorningDate === getWorkdayDateString(now);
+}
+
+export function isFinishingCleanDone(cleaningEntry, now = new Date()) {
+  if (!cleaningEntry || !cleaningEntry.lastFinishingDate) return false;
+  return cleaningEntry.lastFinishingDate === getWorkdayDateString(now);
+}
+
+export function isFruitCheckDone(cleaningEntry, now = new Date()) {
+  if (!cleaningEntry || !cleaningEntry.lastFruitWeekKey) return false;
+  return cleaningEntry.lastFruitWeekKey === getWorkdayWeekKey(now);
+}
+
+export function getFloorCleanTimerStatus(cleaningEntry, floor, now = new Date()) {
+  if (!cleaningEntry || !cleaningEntry.timerStartedAt || !floor?.cleanTimerMinutes) return null;
+  const startMs = new Date(cleaningEntry.timerStartedAt).getTime();
+  if (!Number.isFinite(startMs)) return null;
+  if (getWorkdayDateString(new Date(startMs)) !== getWorkdayDateString(now)) return null;
+
+  const totalMs = Math.max(1, Number(floor.cleanTimerMinutes)) * 60 * 1000;
+  const readyAt = new Date(startMs + totalMs);
+  const remainingMs = readyAt.getTime() - now.getTime();
+  const remainingMinutes = Math.max(0, Math.ceil(remainingMs / 60000));
+
+  let readyTimeLabel = '';
+  try {
+    readyTimeLabel = new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(readyAt);
+  } catch {
+    readyTimeLabel = readyAt.toTimeString().slice(0, 5);
+  }
+
+  return {
+    startedAt: cleaningEntry.timerStartedAt,
+    readyAtIso: readyAt.toISOString(),
+    readyTimeLabel,
+    remainingMs,
+    remainingMinutes,
+    isReady: remainingMs <= 0,
+  };
+}
+
 /**
  * Checks whether a twice-daily (every 12 hours) task is still within its 12-hour window.
  * @param {{ lastDoneAt?: string | null } | undefined} taskEntry

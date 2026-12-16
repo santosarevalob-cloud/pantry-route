@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v23'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v24'
 );
 
 const MIME_TYPES = {
@@ -274,27 +274,53 @@ async function runTests() {
       'Service worker did not activate'
     );
 
-    // Verify clean Home focuses on Walk (no Bring List / Active Floors tile grid on Home)
+    // Verify clean Home focuses on Walk + Quick Log Box (and NO Backup Reminder on Home!)
     const tabCount = await cdp.eval(`document.querySelectorAll('.nav-btn').length`);
     assert.equal(tabCount, 6, 'Expected 6 bottom tabs (Home, Floors, Bring, Alerts, Cleaning, More)');
     await waitFor(() => cdp.eval(`document.querySelector('#btn-home-start-route')?.textContent?.includes('Floor 27')`));
     const hasHomeTileGrid = await cdp.eval(`document.querySelector('.home-grid') !== null`);
     assert.equal(hasHomeTileGrid, false, 'Expected Home tiles (Bring List / Active Floors) to be removed');
+    const backupOnHome = await cdp.eval(`document.querySelector('[data-testid="backup-reminder"]') !== null`);
+    assert.equal(backupOnHome, false, 'Backup alert must be moved to Settings, not Home');
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-log-box"]') !== null`));
+
+    // Test Quick Log Chat Box on Home ("replaced whole milk in 27", then Undo, then "added oat milk to 16")
+    await cdp.eval(`(() => {
+      const inp = document.querySelector('#quick-log-input');
+      inp.value = 'replaced whole milk in 27';
+      document.querySelector('#quick-log-send').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-log-feed"]')?.textContent?.includes('Replaced Floor 27')`));
+    await cdp.eval(`document.querySelector('[data-undo-qlog]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-log-feed"]')?.textContent?.includes('Undone')`));
+    await cdp.eval(`(() => {
+      const inp = document.querySelector('#quick-log-input');
+      inp.value = 'added oat milk to 16';
+      document.querySelector('#quick-log-send').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-log-feed"]')?.textContent?.includes('Added to Floor 16')`));
 
     await checkLayoutNoClipping(cdp, 'Home 375x667 Light');
     await saveScreenshot(cdp, '01-home-375-light.png');
 
-    // Start Walk -> jumps to Floor 27 (Clean View + Milk Picture Grid)
+    // Start Walk -> jumps to Floor 27 (Milk Picture Grid, Reminders, Color-Coded Supplies, Generic Cleaning & Fruit Check)
     await cdp.eval(`document.querySelector('#btn-home-start-route').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27'`));
 
-    // Floor & Machine Cleaning lives right inside Floor 27: start 30m timer then Pause -> Next Floor (28)
-    await cdp.eval(`document.querySelector('[data-start-timer^="loc-27::"]').click()`);
+    // Verify no specific machine names/drawer on Floor 27, and start generic 30m clean timer + toggle fruit check
+    const hasMachinesDrawer = await cdp.eval(`document.querySelector('#btn-toggle-machines') !== null`);
+    assert.equal(hasMachinesDrawer, false, 'Machine drawer should be hidden per user preference');
+    await cdp.eval(`document.querySelector('[data-start-floor-timer="loc-27"]').click()`);
     await waitFor(() => cdp.eval(`document.body.innerText.includes('min left')`));
+    await cdp.eval(`document.querySelector('[data-fruit-check="loc-27"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-fruit-check="loc-27"]')?.classList.contains('is-checked')`));
+
     await cdp.eval(`document.querySelector('#btn-pause-next-floor').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 28'`));
 
-    // On Floor 28 with 0 milks counted, tapping Finish triggers uncounted warning instead of auto-marking full
+    // Verify Floor 28 has Weekly Fruit Check too, and Finish warning triggers for uncounted Floor 28
+    const f28HasFruit = await cdp.eval(`document.querySelector('[data-fruit-check="loc-28"]') !== null`);
+    assert.equal(f28HasFruit, true, 'Expected Floor 28 to have Weekly fruit check');
     await cdp.eval(`document.querySelector('#btn-finish-floor').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#ff-finish-anyway') !== null && document.body.innerText.includes('not counted any milk')`));
     await cdp.eval(`document.querySelector('#ff-finish-anyway').click()`);
@@ -309,17 +335,27 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floors 375x667 Light');
     await saveScreenshot(cdp, '02-floors-375-light.png');
 
-    // Jump back to Floor 27, tap Whole Milk picture -> Milk Menu -> set 0.5, add date, test Skip Alert, then check Supplies
+    // Jump back to Floor 27, test Milks (kept as-is), Supplies Color Hierarchy + Reminders!
     await cdp.eval(`document.querySelector('[data-open-floor="loc-27"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27'`));
 
-    // Open Whole Milk Picture Menu
+    // Add a Floor Reminder on 27 ("Check fruit bowl", Next run Orange)
+    await cdp.eval(`document.querySelector('#btn-add-reminder').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#add-rem-form') !== null`));
+    await cdp.eval(`(() => {
+      document.querySelector('#rem-text').value = 'Check banana basket';
+      document.querySelector('[data-rem-prio="next"]').click();
+      document.querySelector('#add-rem-form button[type="submit"]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="floor-reminders"]')?.textContent?.includes('Check banana basket')`));
+
+    // Open Whole Milk Picture Menu (unchanged!)
     await cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#mm-plus') !== null`));
     await cdp.eval(`document.querySelector('#mm-plus').click()`); // +0.5 -> 0.5 (Low)
     await waitFor(() => cdp.eval(`document.querySelector('#mm-input')?.value === '0.5'`));
 
-    // Verify Skip Alert til Tomorrow appears on half-full milk, test it & bring back cleanly for Bring/Alerts test
+    // Verify Skip Alert til Tomorrow appears on half-full milk
     await waitFor(() => cdp.eval(`document.querySelector('#mm-skip-alert') !== null`));
     await cdp.eval(`document.querySelector('#mm-skip-alert').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#mm-unskip-alert') !== null`));
@@ -340,13 +376,26 @@ async function runTests() {
     })()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-exp')?.textContent?.includes('2d')`));
 
-    // Level tracking via compact Nespresso Pods Supply row -> popup menu
-    await cdp.eval(`document.querySelector('[data-open-supply="item-nespresso-pods"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-active-level="0.25"]') !== null`));
-    await cdp.eval(`document.querySelector('[data-active-level="0.25"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#sm-done') !== null`));
-    await cdp.eval(`document.querySelector('#sm-done').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-nespresso-pods"]')?.textContent?.includes('1/4 Low')`));
+    // Color-coded Checklist Supplies: 1-tap check White Sugar, set Raw Sugar = Can wait (Blue), set Splenda = Needed now (Red)
+    await cdp.eval(`document.querySelector('[data-toggle-supply="item-white-sugar"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-white-sugar"]')?.textContent?.includes('Checked ✓')`));
+
+    await cdp.eval(`document.querySelector('[data-open-supply="item-raw-sugar"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-sup-prio="wait"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-sup-prio="wait"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-raw-sugar"]')?.textContent?.includes('Can wait')`));
+
+    await cdp.eval(`document.querySelector('[data-open-supply="item-splenda"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-sup-prio="now"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-sup-prio="now"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-supply="item-splenda"]')?.textContent?.includes('Needed now')`));
+
+    // Verify hierarchy ordering inside Sugar category (Splenda Red above Raw Sugar Blue above White Sugar Green)
+    const sugarOrderOk = await cdp.eval(`(() => {
+      const rows = Array.from(document.querySelectorAll('[data-open-supply="item-splenda"], [data-open-supply="item-raw-sugar"], [data-open-supply="item-white-sugar"]'));
+      return rows.map(r => r.dataset.openSupply).join(',');
+    })()`);
+    assert.equal(sugarOrderOk, 'item-splenda,item-raw-sugar,item-white-sugar', 'Expected Red -> Blue -> Green hierarchy in Supplies');
 
     // Verify all 6 real cut-out milk carton images loaded cleanly at non-zero width
     await waitFor(() =>
@@ -359,19 +408,26 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 27 375x667 Light');
     await saveScreenshot(cdp, '03-floor27-375-light.png');
 
-    // Alerts tab shows Whole under "Skipped Until Tomorrow" and allows restoring
+    // Alerts tab shows Splenda Needed Now (Red), Expiring Soon + Check banana basket Reminder (Orange), Raw Sugar Can Wait (Blue), and Snoozed Whole Milk
     await cdp.eval(`document.querySelector('[data-tab="alerts"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-unsnooze-alert="loc-27::item-whole-milk"]') !== null`));
+    const alertsText = await cdp.eval(`document.body.textContent`);
+    assert.equal(alertsText.includes('Splenda'), true, 'Expected Splenda Needed Now on Alerts');
+    assert.equal(alertsText.includes('Can Wait'), true, 'Expected Can Wait section on Alerts');
+    assert.equal(alertsText.includes('Check banana basket'), true, 'Expected Reminder on Alerts');
     await checkLayoutNoClipping(cdp, 'Alerts 375x667 Light');
     await saveScreenshot(cdp, '04-alerts-375-light.png');
 
-    // Bring List: test Delivered ✓ + Undo, then Cleaning & Settings (Version 2.2.0)
+    // Bring List: Splenda Needed now (Red) in Morning + Check banana basket Reminder + Whole Milk Delivered ✓ + Undo
     await cdp.eval(`document.querySelector('[data-tab="bring"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Bring List'`));
     const bringText = await cdp.eval(`document.body.textContent`);
     assert.equal(bringText.includes('Morning (6:30 AM)'), true, 'Expected Morning (6:30 AM) group on Bring List');
     assert.equal(bringText.includes('Finishing (12:00 PM)'), true, 'Expected Finishing (12:00 PM) group on Bring List');
+    assert.equal(bringText.includes('Splenda'), true, 'Expected Needed now supply on Bring List');
+    assert.equal(bringText.includes('Can Wait'), true, 'Expected Can Wait section on Bring List');
     await checkLayoutNoClipping(cdp, 'Bring 375x667 Light');
+    await saveScreenshot(cdp, '04b-bring-375-light.png');
 
     await cdp.eval(`document.querySelector('[data-deliver-line^="loc-27::item-whole-milk::"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('.toast-action-btn') !== null`));
@@ -380,22 +436,54 @@ async function runTests() {
 
     await cdp.eval(`document.querySelector('[data-tab="cleaning"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Cleaning'`));
-    const has30Min = await cdp.eval(`document.body.innerText.includes('30 min')`);
-    assert.equal(has30Min, true, 'Expected 30 min cleaning task on Cleaning screen');
+    const cleanText = await cdp.eval(`document.body.textContent`);
+    assert.equal(cleanText.includes('Morning check & clean'), true, 'Expected Morning check & clean on Cleaning');
+    assert.equal(cleanText.includes('Last run check & clean'), true, 'Expected Last run check & clean on Cleaning');
+    assert.equal(cleanText.includes('Weekly fruit check'), true, 'Expected Weekly fruit check on Cleaning');
+    assert.equal(cleanText.includes('Nespresso'), false, 'Expected NO machine brand names on Cleaning screen');
     await checkLayoutNoClipping(cdp, 'Cleaning 375x667 Light');
+    await saveScreenshot(cdp, '04c-cleaning-375-light.png');
 
+    // Verify Settings is v2.4.0, Edit Machine Types removed, and overdue Backup Reminder shows ONLY in Settings (never on Home)
     await cdp.eval(`document.querySelector('[data-tab="more"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#more-go-settings') !== null`));
     await cdp.eval(`document.querySelector('#more-go-settings').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.3.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.0'`));
+    const noMachineTypesBtn = await cdp.eval(`document.querySelector('#btn-go-machine-types') === null`);
+    assert.equal(noMachineTypesBtn, true, 'Expected Edit Machine Types removed from Settings');
 
-    // Backup -> Mutate -> Restore test
+    // Backup -> Mutate -> Restore test, and verify overdue backup banner triggers inside Settings (never Home)
     await cdp.eval(`document.querySelector('#btn-backup-now').click()`);
     const backupFile = await waitFor(async () => {
       const files = await fs.readdir(downloadDir);
       const match = files.find((f) => f.startsWith('pantry-route-backup-') && f.endsWith('.json'));
       return match ? path.join(downloadDir, match) : null;
     }, 8000, 'Backup file was not downloaded');
+
+    // Create an overdue-backup test copy (lastBackupAt = 10 days ago) and verify banner shows in Settings, NOT on Home
+    const parsedBackup = JSON.parse(await fs.readFile(backupFile, 'utf8'));
+    const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
+    parsedBackup.data.lastBackupAt = tenDaysAgo;
+    const overdueFile = path.join(downloadDir, 'overdue-check-backup.json');
+    await fs.writeFile(overdueFile, JSON.stringify(parsedBackup, null, 2));
+
+    const docOverdue = await cdp.send('DOM.getDocument', { depth: -1 });
+    const { nodeId: overdueNodeId } = await cdp.send('DOM.querySelector', {
+      nodeId: docOverdue.root.nodeId,
+      selector: '#restore-file-input',
+    });
+    await cdp.send('DOM.setFileInputFiles', { nodeId: overdueNodeId, files: [overdueFile] });
+    await waitFor(() => cdp.eval(`document.querySelector('#confirm-yes') !== null`));
+    await cdp.eval(`document.querySelector('#confirm-yes').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="backup-reminder"]') !== null`));
+
+    await cdp.eval(`window.location.hash = 'home'`);
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Pantry Route'`));
+    const overdueOnHome = await cdp.eval(`document.querySelector('[data-testid="backup-reminder"]') !== null`);
+    assert.equal(overdueOnHome, false, 'Overdue backup alert must NOT appear on Home screen');
+
+    await cdp.eval(`window.location.hash = 'settings'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="backup-reminder"]') !== null`));
 
     // Mutate Floor 27 Whole count via Milk Menu, then restore backup
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
@@ -446,13 +534,13 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 27 430x932 Dark');
     await saveScreenshot(cdp, '06-floor27-430-dark.png');
 
-    // Update test (2.3.0 -> 2.3.1) preserves saved data
+    // Update test (2.4.0 -> 2.4.1) preserves saved data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '2.3.0';", "const APP_VERSION = '2.3.1';");
+    swText = swText.replace("const APP_VERSION = '2.4.0';", "const APP_VERSION = '2.4.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
 
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '2.3.0';", "export const APP_VERSION = '2.3.1';");
+    verText = verText.replace("export const APP_VERSION = '2.4.0';", "export const APP_VERSION = '2.4.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
@@ -460,14 +548,14 @@ async function runTests() {
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
 
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.3.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 2.4.1'`),
       12000,
-      'App did not update to Version 2.3.1'
+      'App did not update to Version 2.4.1'
     );
 
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"] .milk-tile-badge')?.textContent?.trim() === '0.5'`));
-    console.log('All v2.3.0 E2E checks passed (Real milk cutouts on Light & Dark, Milk Menu, Half-Full Snooze, 3 PM reset, Backup/Restore, Close/Reopen, Update 2.3.0 -> 2.3.1)!');
+    console.log('All v2.4.0 E2E checks passed (Quick Log, Backup alert in Settings, Fruit check 27/28, Color Checklist Hierarchy, Floor Reminders, Generic Cleaning, Milk Picture Grid, Close/Reopen, Update 2.4.0 -> 2.4.1)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

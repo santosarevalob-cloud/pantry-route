@@ -1,10 +1,14 @@
 import {
   classifyExpiration,
+  getFloorCleanTimerStatus,
   getMachineTaskTimerStatus,
   getWorkdayDateString,
   getWorkdayWeekKey,
   isDailyCleanDone,
+  isFinishingCleanDone,
+  isFruitCheckDone,
   isMachineTaskDone,
+  isMorningCleanDone,
   isWeeklyCleanDone,
   parseLocalDateString,
   shouldShowFridayReserveRefill,
@@ -16,6 +20,8 @@ import {
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
   LEVEL_STEPS,
+  URGENCY_LEVELS,
+  isChecklistSupplyItem,
 } from './seed-data.js';
 
 export function generateId(prefix = 'id') {
@@ -101,6 +107,9 @@ export function isItemEnabledOnLocation(location, item, categoryMap) {
   if (!location || !item) return false;
   if (Array.isArray(location.disabledItemIds) && location.disabledItemIds.includes(item.id)) {
     return false;
+  }
+  if (Array.isArray(location.enabledItemIds) && location.enabledItemIds.includes(item.id)) {
+    return true;
   }
 
   const category =
@@ -197,6 +206,15 @@ export function getLocationItemEntry(location, item) {
     typeof raw.alertSnoozedWorkday === 'string' && raw.alertSnoozedWorkday
       ? raw.alertSnoozedWorkday
       : null;
+  const checkStatus =
+    raw.checkStatus === 'now' ||
+    raw.checkStatus === 'next' ||
+    raw.checkStatus === 'wait' ||
+    raw.checkStatus === 'ok'
+      ? raw.checkStatus
+      : null;
+  const checkedWorkday =
+    typeof raw.checkedWorkday === 'string' && raw.checkedWorkday ? raw.checkedWorkday : null;
 
   return {
     activeCount,
@@ -209,7 +227,71 @@ export function getLocationItemEntry(location, item) {
     alwaysBring,
     alwaysBringQty,
     alertSnoozedWorkday,
+    checkStatus,
+    checkedWorkday,
   };
+}
+
+/**
+ * Shared urgency hierarchy:
+ * 1 = Red (Needed now / OUT / Expired)
+ * 2 = Orange (Needed next run / Low / Expiring soon)
+ * 3 = Blue (Can wait)
+ * 4 = Gray (Unchecked / Not counted yet)
+ * 5 = Green (Checked / Fine / Always bring)
+ */
+export function getUrgencyRank(status) {
+  if (status === 'expired' || status === 'out' || status === 'now') return 1;
+  if (status === 'expiring_soon' || status === 'low' || status === 'next') return 2;
+  if (status === 'wait') return 3;
+  if (status === 'uncounted' || status === null || status === undefined) return 4;
+  return 5;
+}
+
+export function getUrgencyMeta(priority) {
+  const match = URGENCY_LEVELS.find((u) => u.id === priority);
+  return match || { id: 'ok', label: 'Good', shortLabel: 'Done', rank: 5, tone: 'green' };
+}
+
+/**
+ * Effective checklist status for non-milk supplies (`!item.tracksExpiration`).
+ * 'ok' checkmarks reset daily at 3:00 PM; 'now'/'next'/'wait' flags stay active until resolved.
+ */
+export function getSupplyChecklistStatus(entry, item, now = new Date()) {
+  if (!entry) return null;
+  const workdayStr = getWorkdayDateString(now);
+
+  if (entry.checkStatus === 'now' || entry.checkStatus === 'next' || entry.checkStatus === 'wait') {
+    return entry.checkStatus;
+  }
+  if (entry.checkStatus === 'ok' && entry.checkedWorkday === workdayStr) {
+    return 'ok';
+  }
+  if (entry.alwaysBring) {
+    return 'always_bring';
+  }
+  return null;
+}
+
+export function getSortedChecklistItems(location, items, now = new Date()) {
+  return (items || [])
+    .map((item, idx) => ({
+      item,
+      idx,
+      rank: getUrgencyRank(getSupplyChecklistStatus(getLocationItemEntry(location, item), item, now)),
+    }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((x) => x.item);
+}
+
+export function getSortedFloorReminders(location) {
+  const list = Array.isArray(location?.reminders) ? [...location.reminders] : [];
+  return list.sort((a, b) => {
+    if (Boolean(a.done) !== Boolean(b.done)) return a.done ? 1 : -1;
+    const rankDiff = getUrgencyRank(a.priority) - getUrgencyRank(b.priority);
+    if (rankDiff !== 0) return rankDiff;
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
 }
 
 export function isItemAlertSnoozed(entry, now = new Date()) {
@@ -256,20 +338,44 @@ export function computeAlerts(data, now = new Date()) {
   const expiringSoon = [];
   const out = [];
   const low = [];
+  const checklistNow = [];
+  const checklistNext = [];
+  const checklistWait = [];
+  const remindersNow = [];
+  const remindersNext = [];
+  const remindersWait = [];
   const snoozed = [];
   const reserveLow = [];
   const countsByLocation = {};
+  const waitCountsByLocation = {};
   const reserveCountsByLocation = {};
 
   for (const location of data.locations || []) {
     if (!location.active) continue;
 
     let locationAlertCount = 0;
+    let locationWaitCount = 0;
     let locationReserveCount = 0;
 
     for (const item of data.items || []) {
       if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
       const entry = getLocationItemEntry(location, item);
+
+      if (isChecklistSupplyItem(item)) {
+        const cStatus = getSupplyChecklistStatus(entry, item, now);
+        if (cStatus === 'now') {
+          checklistNow.push({ type: 'checklist_now', priority: 'now', location, item, entry });
+          locationAlertCount += 1;
+        } else if (cStatus === 'next') {
+          checklistNext.push({ type: 'checklist_next', priority: 'next', location, item, entry });
+          locationAlertCount += 1;
+        } else if (cStatus === 'wait') {
+          checklistWait.push({ type: 'checklist_wait', priority: 'wait', location, item, entry });
+          locationWaitCount += 1;
+        }
+        continue;
+      }
+
       const status = getItemStockStatus(entry, item);
 
       if (status === 'out') {
@@ -294,6 +400,20 @@ export function computeAlerts(data, now = new Date()) {
           entry,
         });
         locationReserveCount += 1;
+      }
+    }
+
+    for (const rem of location.reminders || []) {
+      if (rem.done) continue;
+      if (rem.priority === 'now') {
+        remindersNow.push({ type: 'reminder_now', priority: 'now', location, reminder: rem });
+        locationAlertCount += 1;
+      } else if (rem.priority === 'next') {
+        remindersNext.push({ type: 'reminder_next', priority: 'next', location, reminder: rem });
+        locationAlertCount += 1;
+      } else if (rem.priority === 'wait') {
+        remindersWait.push({ type: 'reminder_wait', priority: 'wait', location, reminder: rem });
+        locationWaitCount += 1;
       }
     }
 
@@ -373,30 +493,49 @@ export function computeAlerts(data, now = new Date()) {
     }
 
     countsByLocation[location.id] = locationAlertCount;
+    waitCountsByLocation[location.id] = locationWaitCount;
     reserveCountsByLocation[location.id] = locationReserveCount;
   }
 
   expired.sort((a, b) => a.daysLeft - b.daysLeft);
   expiringSoon.sort((a, b) => a.daysLeft - b.daysLeft);
 
-  const totalCount = expired.length + expiringSoon.length + out.length + low.length;
+  const totalCount =
+    expired.length +
+    expiringSoon.length +
+    out.length +
+    low.length +
+    checklistNow.length +
+    checklistNext.length +
+    remindersNow.length +
+    remindersNext.length;
+
+  const waitCount = checklistWait.length + remindersWait.length;
 
   return {
     expired,
     expiringSoon,
     out,
     low,
+    checklistNow,
+    checklistNext,
+    checklistWait,
+    remindersNow,
+    remindersNext,
+    remindersWait,
     snoozed,
     reserveLow,
     countsByLocation,
+    waitCountsByLocation,
     reserveCountsByLocation,
     totalCount,
+    waitCount,
   };
 }
 
 /**
- * Computes checklist progress ("9 of 14 checked") and color status for a floor.
- * Colors: 'red' (out/expired), 'orange' (low/expiring/reserve low), 'green' (fine), 'gray' (not counted yet).
+ * Computes checklist progress ("9 of 14 checked") and hierarchical color status for a floor.
+ * Hierarchy: 'red' (expired/out/needed now) > 'orange' (expiring/low/next run) > 'blue' (can wait) > 'green' (fine) > 'gray' (not checked yet).
  */
 export function getLocationStatusSummary(location, items, categoryMap, alerts, now = new Date()) {
   let totalCountable = 0;
@@ -405,6 +544,13 @@ export function getLocationStatusSummary(location, items, categoryMap, alerts, n
   for (const item of items || []) {
     if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
     const entry = getLocationItemEntry(location, item);
+    if (isChecklistSupplyItem(item)) {
+      const cStatus = getSupplyChecklistStatus(entry, item, now);
+      if (cStatus === 'always_bring') continue;
+      totalCountable += 1;
+      if (cStatus !== null) checkedCount += 1;
+      continue;
+    }
     if (entry.alwaysBring) continue;
     totalCountable += 1;
     if (entry.activeCount !== null) checkedCount += 1;
@@ -412,32 +558,41 @@ export function getLocationStatusSummary(location, items, categoryMap, alerts, n
 
   const hasRed =
     alerts.expired.some((a) => a.location.id === location.id) ||
-    alerts.out.some((a) => a.location.id === location.id);
+    alerts.out.some((a) => a.location.id === location.id) ||
+    (alerts.checklistNow || []).some((a) => a.location.id === location.id) ||
+    (alerts.remindersNow || []).some((a) => a.location.id === location.id);
 
   const hasOrange =
     alerts.expiringSoon.some((a) => a.location.id === location.id) ||
     alerts.low.some((a) => a.location.id === location.id) ||
+    (alerts.checklistNext || []).some((a) => a.location.id === location.id) ||
+    (alerts.remindersNext || []).some((a) => a.location.id === location.id) ||
     alerts.reserveLow.some((a) => a.location.id === location.id);
 
+  const hasBlue =
+    (alerts.checklistWait || []).some((a) => a.location.id === location.id) ||
+    (alerts.remindersWait || []).some((a) => a.location.id === location.id);
+
   let color = 'gray';
-  let statusText = 'Not counted yet';
+  let statusText = 'Not checked yet';
 
   if (hasRed) {
     color = 'red';
-    statusText = 'Needs attention';
+    statusText = 'Needed now';
   } else if (hasOrange) {
     color = 'orange';
-    statusText = 'Low / Expiring';
+    statusText = 'Next run / Low';
+  } else if (hasBlue) {
+    color = 'blue';
+    statusText = 'Can wait';
   } else if (checkedCount > 0) {
     color = 'green';
     statusText = 'Fine';
   }
 
-  // Also check if machine milk expiration or shelf dates exist without active counts
   const alertCount = alerts.countsByLocation[location.id] || 0;
+  const waitCount = alerts.waitCountsByLocation?.[location.id] || 0;
   const reserveAlertCount = alerts.reserveCountsByLocation[location.id] || 0;
-
-  void now;
 
   return {
     totalCountable,
@@ -445,22 +600,19 @@ export function getLocationStatusSummary(location, items, categoryMap, alerts, n
     color,
     statusText,
     alertCount,
+    waitCount,
     reserveAlertCount,
   };
 }
 
 export function makeBringKey(locationId, itemId, kind = 'active') {
+  if (kind === 'reminder') return `${locationId}::rem::${itemId}`;
   return kind === 'reserve' ? `${locationId}::${itemId}::reserve` : `${locationId}::${itemId}`;
 }
 
 /**
- * Builds the Bring List grouped by Morning, Midday, Last run, and Friday reserve refill.
- *
- * Rules:
- * - Active refills pull from that floor's Reserve first, then from the Cart (`fromReserve` + `fromCart`).
- * - Always bring items appear every day in their timing group without counting.
- * - Friday reserve refill shows on Fridays (or every day when setting is turned on) and includes
- *   both items with timing 'friday_reserve' and any floor Reserve needing restock up to its reserveTarget.
+ * Builds the Bring List grouped by Morning, Midday/Last run, and Friday reserve refill.
+ * Follow strict hierarchy: Needed now (red) -> Needed next run (orange) -> Always bring.
  */
 export function computeBringList(data, now = new Date()) {
   const categoryMap = buildCategoryMap(data.categories);
@@ -483,6 +635,8 @@ export function computeBringList(data, now = new Date()) {
     });
   }
 
+  const canWaitLines = [];
+
   function addLineToGroup(groupId, location, item, line) {
     const bucket = groupBuckets.get(groupId);
     if (!bucket) return;
@@ -496,18 +650,20 @@ export function computeBringList(data, now = new Date()) {
     }
     bucket.floorMap.get(location.id).items.push(line);
 
-    if (line.fromCart > 0) {
+    if (item && line.fromCart > 0 && !line.isReminder) {
       if (!bucket.totalsByItem.has(item.id)) {
         bucket.totalsByItem.set(item.id, {
           item,
           totalFromCart: 0,
           keys: [],
           pickedUpCount: 0,
+          topRank: getUrgencyRank(line.status),
         });
       }
       const agg = bucket.totalsByItem.get(item.id);
       agg.totalFromCart += line.fromCart;
       agg.keys.push(line.key);
+      agg.topRank = Math.min(agg.topRank, getUrgencyRank(line.status));
       if (line.pickedUp) agg.pickedUpCount += 1;
     }
   }
@@ -522,7 +678,56 @@ export function computeBringList(data, now = new Date()) {
         rawTiming === 'midday' || rawTiming === 'last_run' ? 'finishing' : rawTiming;
       let reserveConsumed = 0;
 
-      // 1. Always Bring items (appear every day, no counting needed)
+      if (isChecklistSupplyItem(item)) {
+        const cStatus = getSupplyChecklistStatus(entry, item, now);
+        if (cStatus === 'now' || cStatus === 'next') {
+          const targetGroup =
+            cStatus === 'now'
+              ? 'morning'
+              : timingId === 'friday_reserve' && !showFridayReserve
+              ? 'finishing'
+              : timingId;
+          const key = makeBringKey(location.id, item.id, 'active');
+          const pickedUp = Boolean(pickedUpMap[key]);
+          addLineToGroup(targetGroup, location, item, {
+            item,
+            key,
+            pickedUp,
+            status: cStatus,
+            isChecklistSupply: true,
+            isAlwaysBring: false,
+            isReserveRefill: false,
+            priorityRank: getUrgencyRank(cStatus),
+            fromReserve: 0,
+            fromCart: 1,
+            totalNeeded: 1,
+          });
+        } else if (cStatus === 'wait') {
+          canWaitLines.push({ location, item, status: 'wait' });
+        } else if (cStatus === 'always_bring') {
+          const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
+          if (targetGroup && groupBuckets.has(targetGroup)) {
+            const key = makeBringKey(location.id, item.id, 'active');
+            const pickedUp = Boolean(pickedUpMap[key]);
+            addLineToGroup(targetGroup, location, item, {
+              item,
+              key,
+              pickedUp,
+              status: 'always_bring',
+              isChecklistSupply: true,
+              isAlwaysBring: true,
+              isReserveRefill: false,
+              priorityRank: 4,
+              fromReserve: 0,
+              fromCart: entry.alwaysBringQty,
+              totalNeeded: entry.alwaysBringQty,
+            });
+          }
+        }
+        continue;
+      }
+
+      // Milk & Reserve tracked items
       if (entry.alwaysBring) {
         const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
         if (targetGroup && groupBuckets.has(targetGroup)) {
@@ -535,6 +740,7 @@ export function computeBringList(data, now = new Date()) {
             status: 'always_bring',
             isAlwaysBring: true,
             isReserveRefill: false,
+            priorityRank: 4,
             fromReserve: 0,
             fromCart: entry.alwaysBringQty,
             totalNeeded: entry.alwaysBringQty,
@@ -543,7 +749,6 @@ export function computeBringList(data, now = new Date()) {
           });
         }
       } else {
-        // 2. Active Out or Low items -> take from Reserve first, then Cart
         const status = getItemStockStatus(entry, item);
         if (status === 'out' || status === 'low') {
           const needed = Math.max(0, entry.activeTarget - entry.activeCount);
@@ -564,6 +769,7 @@ export function computeBringList(data, now = new Date()) {
                 status,
                 isAlwaysBring: false,
                 isReserveRefill: false,
+                priorityRank: getUrgencyRank(status),
                 fromReserve,
                 fromCart,
                 totalNeeded: needed,
@@ -575,7 +781,7 @@ export function computeBringList(data, now = new Date()) {
         }
       }
 
-      // 3. Friday Reserve Refill (restocking floor reserves on Fridays or when setting is ON)
+      // Friday Reserve Refill (restocking floor reserves on Fridays or when setting is ON)
       if (showFridayReserve && entry.reserveEnabled && entry.reserveCount !== null) {
         const remainingReserve = Math.max(0, entry.reserveCount - reserveConsumed);
         const reserveNeeded = Math.max(0, entry.reserveTarget - remainingReserve);
@@ -589,6 +795,7 @@ export function computeBringList(data, now = new Date()) {
             status: remainingReserve === 0 ? 'empty' : 'low',
             isAlwaysBring: false,
             isReserveRefill: true,
+            priorityRank: remainingReserve === 0 ? 1 : 2,
             fromReserve: 0,
             fromCart: reserveNeeded,
             totalNeeded: reserveNeeded,
@@ -597,6 +804,32 @@ export function computeBringList(data, now = new Date()) {
           });
         }
       }
+    }
+
+    // Incomplete Reminders follow strict Red -> Orange -> Blue hierarchy
+    for (const rem of location.reminders || []) {
+      if (rem.done) continue;
+      if (rem.priority === 'wait') {
+        canWaitLines.push({ location, reminder: rem, status: 'wait', isReminder: true });
+        continue;
+      }
+      const groupId = rem.priority === 'now' ? 'morning' : 'finishing';
+      const key = makeBringKey(location.id, rem.id, 'reminder');
+      const pickedUp = Boolean(pickedUpMap[key]);
+      addLineToGroup(groupId, location, null, {
+        item: { id: rem.id, name: rem.text, unit: 'reminder' },
+        reminder: rem,
+        isReminder: true,
+        key,
+        pickedUp,
+        status: rem.priority,
+        isAlwaysBring: false,
+        isReserveRefill: false,
+        priorityRank: getUrgencyRank(rem.priority),
+        fromReserve: 0,
+        fromCart: 1,
+        totalNeeded: 1,
+      });
     }
   }
 
@@ -619,11 +852,14 @@ export function computeBringList(data, now = new Date()) {
         });
       }
     }
+    totals.sort((a, b) => (a.topRank !== b.topRank ? a.topRank - b.topRank : 0));
 
     const floors = [];
     for (const loc of activeLocations) {
       const row = bucket.floorMap.get(loc.id);
       if (row && row.items.length > 0) {
+        row.items.sort((a, b) => (a.priorityRank || 5) - (b.priorityRank || 5));
+        row.topRank = Math.min(...row.items.map((l) => l.priorityRank || 5));
         floors.push(row);
         for (const line of row.items) {
           totalLines += 1;
@@ -632,6 +868,7 @@ export function computeBringList(data, now = new Date()) {
         }
       }
     }
+    floors.sort((a, b) => a.topRank - b.topRank);
 
     groups.push({
       id: bucket.id,
@@ -643,6 +880,7 @@ export function computeBringList(data, now = new Date()) {
 
   return {
     groups,
+    canWaitLines,
     showFridayReserve,
     totalLines,
     remainingLines,
@@ -667,8 +905,89 @@ function ensureInventorySlot(location, item) {
     alwaysBring: entry.alwaysBring,
     alwaysBringQty: entry.alwaysBringQty,
     alertSnoozedWorkday: entry.alertSnoozedWorkday,
+    checkStatus: entry.checkStatus,
+    checkedWorkday: entry.checkedWorkday,
   };
   return location.inventory[item.id];
+}
+
+export function toggleSupplyChecked(data, locationId, itemId, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return false;
+
+  const slot = ensureInventorySlot(location, item);
+  const effective = getSupplyChecklistStatus(slot, item, now);
+  const workdayStr = getWorkdayDateString(now);
+
+  if (effective === 'ok') {
+    slot.checkStatus = null;
+    slot.checkedWorkday = null;
+  } else {
+    slot.checkStatus = 'ok';
+    slot.checkedWorkday = workdayStr;
+    slot.alertSnoozedWorkday = null;
+  }
+
+  location.lastCheckedAt = now.toISOString();
+  return true;
+}
+
+export function setSupplyPriority(data, locationId, itemId, priority, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return false;
+
+  const slot = ensureInventorySlot(location, item);
+  const valid = priority === 'now' || priority === 'next' || priority === 'wait' || priority === 'ok';
+  slot.checkStatus = valid ? priority : null;
+  slot.checkedWorkday = priority === 'ok' ? getWorkdayDateString(now) : null;
+  slot.alertSnoozedWorkday = null;
+  location.lastCheckedAt = now.toISOString();
+  return true;
+}
+
+export function addFloorReminder(data, locationId, text, priority = 'next', now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const clean = String(text || '').trim();
+  if (!location || !clean) return null;
+  if (!Array.isArray(location.reminders)) location.reminders = [];
+  const validPriority = priority === 'now' || priority === 'wait' ? priority : 'next';
+  const entry = {
+    id: generateId('rem'),
+    text: clean,
+    priority: validPriority,
+    done: false,
+    createdAt: now.toISOString(),
+    doneAt: null,
+  };
+  location.reminders.unshift(entry);
+  return entry;
+}
+
+export function setFloorReminderPriority(data, locationId, reminderId, priority) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const rem = location?.reminders?.find((r) => r.id === reminderId);
+  if (!rem) return false;
+  rem.priority = priority === 'now' || priority === 'wait' ? priority : 'next';
+  return true;
+}
+
+export function toggleFloorReminderDone(data, locationId, reminderId, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const rem = location?.reminders?.find((r) => r.id === reminderId);
+  if (!rem) return false;
+  rem.done = !rem.done;
+  rem.doneAt = rem.done ? now.toISOString() : null;
+  return true;
+}
+
+export function deleteFloorReminder(data, locationId, reminderId) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  if (!location || !Array.isArray(location.reminders)) return false;
+  const before = location.reminders.length;
+  location.reminders = location.reminders.filter((r) => r.id !== reminderId);
+  return location.reminders.length < before;
 }
 
 export function setLocationItemCount(data, locationId, itemId, newCount, now = new Date()) {
@@ -792,9 +1111,19 @@ export function fillAllLocationItemsToTarget(data, locationId, now = new Date())
   const categoryMap = buildCategoryMap(data.categories);
   let changed = false;
 
+  const workdayStr = getWorkdayDateString(now);
+
   for (const item of data.items || []) {
     if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
     const slot = ensureInventorySlot(location, item);
+    if (isChecklistSupplyItem(item)) {
+      if (slot.alwaysBring) continue;
+      slot.checkStatus = 'ok';
+      slot.checkedWorkday = workdayStr;
+      slot.alertSnoozedWorkday = null;
+      changed = true;
+      continue;
+    }
     if (slot.alwaysBring) continue;
     slot.activeCount = slot.activeTarget;
     slot.alertSnoozedWorkday = null;
@@ -964,16 +1293,97 @@ export function touchFloorInProgress(data, locationId, runId = 'morning', now = 
   }
 }
 
+export function toggleMorningClean(data, locationId, now = new Date()) {
+  const workdayStr = getWorkdayDateString(now);
+  if (!data.cleaning[locationId]) data.cleaning[locationId] = {};
+  const entry = data.cleaning[locationId];
+
+  if (isMorningCleanDone(entry, now)) {
+    entry.lastMorningDate = entry.prevMorningDate || null;
+    entry.lastMorningAt = entry.prevMorningAt || null;
+    delete entry.prevMorningDate;
+    delete entry.prevMorningAt;
+    return false;
+  }
+
+  entry.timerStartedAt = null;
+  entry.prevMorningDate = entry.lastMorningDate || null;
+  entry.prevMorningAt = entry.lastMorningAt || null;
+  entry.lastMorningDate = workdayStr;
+  entry.lastMorningAt = now.toISOString();
+  return true;
+}
+
+export function toggleFinishingClean(data, locationId, now = new Date()) {
+  const workdayStr = getWorkdayDateString(now);
+  if (!data.cleaning[locationId]) data.cleaning[locationId] = {};
+  const entry = data.cleaning[locationId];
+
+  if (isFinishingCleanDone(entry, now)) {
+    entry.lastFinishingDate = entry.prevFinishingDate || null;
+    entry.lastFinishingAt = entry.prevFinishingAt || null;
+    delete entry.prevFinishingDate;
+    delete entry.prevFinishingAt;
+    return false;
+  }
+
+  entry.timerStartedAt = null;
+  entry.prevFinishingDate = entry.lastFinishingDate || null;
+  entry.prevFinishingAt = entry.lastFinishingAt || null;
+  entry.lastFinishingDate = workdayStr;
+  entry.lastFinishingAt = now.toISOString();
+  return true;
+}
+
+export function toggleFruitCheck(data, locationId, now = new Date()) {
+  const weekKey = getWorkdayWeekKey(now);
+  if (!data.cleaning[locationId]) data.cleaning[locationId] = {};
+  const entry = data.cleaning[locationId];
+
+  if (isFruitCheckDone(entry, now)) {
+    entry.lastFruitWeekKey = entry.prevFruitWeekKey || null;
+    entry.lastFruitAt = entry.prevFruitAt || null;
+    delete entry.prevFruitWeekKey;
+    delete entry.prevFruitAt;
+    return false;
+  }
+
+  entry.prevFruitWeekKey = entry.lastFruitWeekKey || null;
+  entry.prevFruitAt = entry.lastFruitAt || null;
+  entry.lastFruitWeekKey = weekKey;
+  entry.lastFruitAt = now.toISOString();
+  return true;
+}
+
+export function startFloorCleanTimer(data, locationId, runId = 'morning', now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  if (!location || !location.cleanTimerMinutes) return null;
+  if (!data.cleaning[locationId]) data.cleaning[locationId] = {};
+  data.cleaning[locationId].timerStartedAt = now.toISOString();
+  touchFloorInProgress(data, locationId, runId, now);
+  return getFloorCleanTimerStatus(data.cleaning[locationId], location, now);
+}
+
 /**
- * Returns any active machine timers (like 30-min cleaning) on a floor.
+ * Returns active generic floor cleaning timer (e.g. 30-min Floor 27 timer).
  */
-export function getFloorRunningTimers(location, now = new Date()) {
+export function getFloorRunningTimers(location, now = new Date(), data = null) {
   const timers = [];
+  const floorEntry = data?.cleaning?.[location?.id];
+  const floorTimer = getFloorCleanTimerStatus(floorEntry, location, now);
+  if (floorTimer) {
+    timers.push({
+      kind: 'floor',
+      name: `${location.cleanTimerMinutes || 30}-min Clean Timer`,
+      ...floorTimer,
+    });
+    return timers;
+  }
   for (const machine of location?.machines || []) {
     for (const task of machine.tasks || []) {
       const timer = getMachineTaskTimerStatus(task, now);
       if (timer) {
-        timers.push({ machine, task, ...timer });
+        timers.push({ kind: 'floor', name: `${task.minutes || 30}-min Clean Timer`, ...timer });
       }
     }
   }
@@ -1019,7 +1429,7 @@ export function getRecommendedResumeFloor(data, runId = 'morning', now = new Dat
 
   for (const loc of active) {
     if (getFloorRunStatus(data, loc.id, runId, now) === 'in_progress') {
-      const timers = getFloorRunningTimers(loc, now);
+      const timers = getFloorRunningTimers(loc, now, data);
       if (timers.some((t) => t.isReady)) return loc;
     }
   }
@@ -1070,6 +1480,15 @@ export function getFloorFinishCheck(data, locationId, now = new Date()) {
   for (const item of data.items || []) {
     if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
     const entry = getLocationItemEntry(location, item);
+
+    if (isChecklistSupplyItem(item)) {
+      const cStatus = getSupplyChecklistStatus(entry, item, now);
+      if (cStatus === 'always_bring') continue;
+      totalCountable += 1;
+      if (cStatus === null) uncountedCount += 1;
+      continue;
+    }
+
     if (entry.alwaysBring) continue;
 
     totalCountable += 1;
@@ -1081,22 +1500,22 @@ export function getFloorFinishCheck(data, locationId, now = new Date()) {
     }
   }
 
-  const runningTimers = getFloorRunningTimers(location, now);
+  const runningTimers = getFloorRunningTimers(location, now, data);
   const reasons = [];
 
   if (totalMilks > 0 && countedMilks === 0) {
     reasons.push('You have not counted any milk on this floor yet.');
   } else if (uncountedCount > 0) {
     reasons.push(
-      `${uncountedCount} of ${totalCountable} items are still "Not counted yet".`
+      `${uncountedCount} of ${totalCountable} items are still "Not checked yet".`
     );
   }
 
   for (const t of runningTimers) {
     reasons.push(
       t.isReady
-        ? `${t.machine.name} "${t.task.name}" timer finished — tap Done in Cleaning when ready.`
-        : `${t.machine.name} "${t.task.name}" is still running (${t.remainingMinutes} min left).`
+        ? `${t.name} finished — mark cleaning Done when ready.`
+        : `${t.name} is still running (${t.remainingMinutes} min left).`
     );
   }
 
@@ -1192,26 +1611,54 @@ export function markBringLineDelivered(
   data,
   locationId,
   itemId,
-  { isReserveRefill = false, fromReserve = 0 } = {},
+  { isReserveRefill = false, fromReserve = 0, isChecklistSupply = false, isReminder = false } = {},
   now = new Date()
 ) {
   const location = data.locations.find((l) => l.id === locationId);
+  if (!location) return null;
+
+  if (isReminder) {
+    const rem = location.reminders?.find((r) => r.id === itemId);
+    if (!rem) return null;
+    const key = makeBringKey(locationId, itemId, 'reminder');
+    const snapshot = {
+      kind: 'reminder',
+      locationId,
+      reminderId: itemId,
+      prevDone: Boolean(rem.done),
+      prevDoneAt: rem.doneAt || null,
+      key,
+      wasPickedUp: Boolean(data.bringPickedUp?.[key]),
+    };
+    rem.done = true;
+    rem.doneAt = now.toISOString();
+    location.lastCheckedAt = now.toISOString();
+    if (data.bringPickedUp) delete data.bringPickedUp[key];
+    return snapshot;
+  }
+
   const item = data.items.find((i) => i.id === itemId);
-  if (!location || !item) return null;
+  if (!item) return null;
 
   const slot = ensureInventorySlot(location, item);
+  const key = makeBringKey(locationId, itemId, isReserveRefill ? 'reserve' : 'active');
   const snapshot = {
+    kind: 'item',
     locationId,
     itemId,
     prevSlot: { ...slot },
     prevLastCheckedAt: location.lastCheckedAt,
-    key: makeBringKey(locationId, itemId, isReserveRefill ? 'reserve' : 'active'),
-    wasPickedUp: Boolean(data.bringPickedUp?.[makeBringKey(locationId, itemId, isReserveRefill ? 'reserve' : 'active')]),
+    key,
+    wasPickedUp: Boolean(data.bringPickedUp?.[key]),
   };
 
   if (isReserveRefill) {
     slot.reserveEnabled = true;
     slot.reserveCount = slot.reserveTarget;
+  } else if (isChecklistSupply || isChecklistSupplyItem(item)) {
+    slot.checkStatus = 'ok';
+    slot.checkedWorkday = getWorkdayDateString(now);
+    slot.alertSnoozedWorkday = null;
   } else {
     slot.activeCount = slot.activeTarget;
     slot.alertSnoozedWorkday = null;
@@ -1231,11 +1678,457 @@ export function undoBringLineDelivered(data, snapshot) {
   if (!snapshot) return false;
   const location = data.locations.find((l) => l.id === snapshot.locationId);
   if (!location) return false;
-  location.inventory[snapshot.itemId] = { ...snapshot.prevSlot };
-  location.lastCheckedAt = snapshot.prevLastCheckedAt;
+
+  if (snapshot.kind === 'reminder') {
+    const rem = location.reminders?.find((r) => r.id === snapshot.reminderId);
+    if (rem) {
+      rem.done = snapshot.prevDone;
+      rem.doneAt = snapshot.prevDoneAt;
+    }
+  } else {
+    location.inventory[snapshot.itemId] = { ...snapshot.prevSlot };
+    location.lastCheckedAt = snapshot.prevLastCheckedAt;
+  }
+
   if (snapshot.wasPickedUp) {
     if (!data.bringPickedUp) data.bringPickedUp = {};
     data.bringPickedUp[snapshot.key] = true;
   }
+  return true;
+}
+
+// =========================================================================
+// Home Quick Log Chat Parser (100% offline deterministic matching + Undo)
+// =========================================================================
+
+const QUICK_ITEM_SYNONYMS = {
+  'item-whole-milk': ['whole milk', 'red cap milk', 'whole'],
+  'item-2pct-milk': ['2% milk', '2%', '2 percent milk', '2 percent', 'two percent', 'blue cap milk'],
+  'item-oat-milk': ['oat milk', 'silk oat', 'oatmilk', 'oat'],
+  'item-almond-milk': ['almond milk', 'silk almond', 'almondmilk', 'almond'],
+  'item-soy-milk': ['soy milk', 'silk soy', 'soymilk', 'soy'],
+  'item-half-and-half': ['half and half', 'half & half', 'half n half', 'half&half', 'creamer', 'half'],
+  'item-powdered-milk': ['powdered milk', 'milk powder'],
+  'item-french-vanilla': ['french vanilla', 'vanilla powder', 'vanilla'],
+  'item-chocolate': ['chocolate powder', 'hot chocolate', 'cocoa', 'chocolate'],
+  'item-espresso-reg': ['illy regular', 'regular beans', 'espresso regular'],
+  'item-espresso-decaf': ['illy decaf', 'decaf beans'],
+  'item-la-colombe': ['la colombe', 'colombe'],
+  'item-compass-emblem': ['compass emblem', 'compass'],
+  'item-seattles-best-decaf': ['seattles best decaf', 'seattle best', 'decaf coffee', 'ground decaf'],
+  'item-nespresso': ['nespresso pods', 'nespresso'],
+  'item-flavia': ['flavia packets', 'flavia pods', 'flavia'],
+  'item-white-sugar': ['white sugar'],
+  'item-splenda': ['splenda', 'yellow sugar'],
+  'item-raw-sugar': ['raw sugar', 'sugar in the raw', 'brown sugar'],
+  'item-stirrers': ['stirrers', 'stirrer', 'stir sticks'],
+  'item-cups': ['hot cups', 'coffee cups', 'cups', 'cup'],
+  'item-lids': ['lids', 'lid'],
+  'item-sleeves': ['sleeves', 'sleeve', 'cup sleeves'],
+  'item-plates': ['plates', 'plate'],
+  'item-bowls': ['bowls', 'bowl'],
+  'item-forks': ['forks', 'fork'],
+  'item-knives': ['knives', 'knife'],
+  'item-spoons': ['spoons', 'spoon'],
+  'item-co2': ['co2 tank', 'co2', 'carbonation'],
+};
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findFloorInQuickText(locations, rawText) {
+  const lower = String(rawText || '').toLowerCase();
+  const cleanedForFloor = lower
+    .replace(/\b2\s*%/g, ' ')
+    .replace(/\b2\s+percent\b/g, ' ')
+    .replace(/\b\d{1,2}\s*\/\s*\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
+    .replace(/\b\d+\s*(?:min|mins|minutes?)\b/g, ' ');
+
+  const sortedLocs = [...(locations || [])].sort((a, b) => {
+    if (Boolean(a.active) !== Boolean(b.active)) return a.active ? -1 : 1;
+    return String(b.name || '').length - String(a.name || '').length;
+  });
+
+  // 1. Direct full name match (e.g. "21 - Room 2100", "2140")
+  for (const loc of sortedLocs) {
+    const locNameLower = String(loc.name || '').toLowerCase().trim();
+    if (!locNameLower) continue;
+    if (locNameLower.length >= 3 && cleanedForFloor.includes(locNameLower)) {
+      return { location: loc, matchedText: locNameLower };
+    }
+    const roomMatch = /\b(\d{4})\b/.exec(locNameLower);
+    if (roomMatch && new RegExp(`\\b${roomMatch[1]}\\b`).test(cleanedForFloor)) {
+      return { location: loc, matchedText: roomMatch[1] };
+    }
+  }
+
+  // Build floor-number lookup (active first)
+  const numMap = new Map();
+  for (const loc of sortedLocs) {
+    const m = /^(\d{1,4})$/.exec(String(loc.name || '').trim());
+    if (m && !numMap.has(m[1])) numMap.set(m[1], loc);
+  }
+
+  // 2. Explicit preposition/floor prefix ("in 27", "to 16", "on 28th", "floor 19", "at 14")
+  const prepRegex = /\b(?:in|on|at|to|for|floor|fl|room)\s+(\d{1,4})(?:st|nd|rd|th)?\b/gi;
+  let match;
+  while ((match = prepRegex.exec(cleanedForFloor)) !== null) {
+    const num = match[1];
+    if (numMap.has(num)) {
+      return { location: numMap.get(num), matchedText: match[0] };
+    }
+  }
+
+  // 3. Ordinal token ("27th", "16th")
+  const ordRegex = /\b(\d{1,2})(?:st|nd|rd|th)\b/gi;
+  while ((match = ordRegex.exec(cleanedForFloor)) !== null) {
+    const num = match[1];
+    if (numMap.has(num)) {
+      return { location: numMap.get(num), matchedText: match[0] };
+    }
+  }
+
+  // 4. Trailing floor number ("whole milk 27") or leading prefixed number ("27: whole milk")
+  const endMatch = /\b(\d{1,4})\s*$/.exec(cleanedForFloor);
+  if (endMatch && numMap.has(endMatch[1])) {
+    return { location: numMap.get(endMatch[1]), matchedText: endMatch[1] };
+  }
+  const startMatch = /^\s*(\d{1,4})\s*[:\-]\s*/.exec(cleanedForFloor);
+  if (startMatch && numMap.has(startMatch[1])) {
+    return { location: numMap.get(startMatch[1]), matchedText: startMatch[1] };
+  }
+
+  return null;
+}
+
+function findItemInQuickText(items, rawText) {
+  const lower = String(rawText || '').toLowerCase().replace(/['’]/g, '').replace(/\bwhole\s+floor\b/g, ' ');
+  const candidates = [];
+
+  for (const item of items || []) {
+    const names = new Set();
+    const itemNameLower = String(item.name || '').toLowerCase().replace(/['’]/g, '').trim();
+    if (itemNameLower) names.add(itemNameLower);
+    const aliases = QUICK_ITEM_SYNONYMS[item.id] || [];
+    for (const a of aliases) names.add(a);
+
+    for (const alias of names) {
+      candidates.push({ item, alias, len: alias.length });
+    }
+  }
+
+  candidates.sort((a, b) => b.len - a.len);
+
+  for (const cand of candidates) {
+    const escaped = escapeRegExp(cand.alias.trim());
+    const re = new RegExp(`(?:^|[^a-z0-9%])${escaped}(?:$|[^a-z0-9%])`, 'i');
+    if (re.test(` ${lower} `)) {
+      return { item: cand.item, matchedAlias: cand.alias.trim() };
+    }
+  }
+
+  return null;
+}
+
+function detectUrgencyInText(lower) {
+  if (/\b(?:needed\s+now|need\s+.+\s+now|now|urgent|asap|out\s+of|out|empty|none|gone)\b/.test(lower)) {
+    return 'now';
+  }
+  if (/\b(?:can\s+wait|later|whenever)\b/.test(lower)) {
+    return 'wait';
+  }
+  return 'next';
+}
+
+function parseExplicitQuantityBeforeItem(lower, matchedAlias, floorMatchedText) {
+  const idx = lower.indexOf(matchedAlias);
+  if (idx <= 0) return null;
+  let before = lower.slice(0, idx);
+  if (floorMatchedText) {
+    before = before.replace(floorMatchedText.toLowerCase(), ' ');
+  }
+  before = before.replace(/\b2\s*%/g, ' ').replace(/\b2\s+percent\b/g, ' ');
+  if (/\b(?:half|1\/2)\s*$/.test(before.trim())) return 0.5;
+  const qtyMatch = /\b(\d+(?:\.\d+)?)\s*$/.exec(before.trim());
+  if (qtyMatch) {
+    const num = Number(qtyMatch[1]);
+    if (Number.isFinite(num) && num >= 0 && num <= 20) return num;
+  }
+  return null;
+}
+
+function stripFloorFromNote(text, floorMatchedText) {
+  const escaped = escapeRegExp(floorMatchedText.replace(/^(?:in|on|at|to|for|floor|fl|room)\s+/i, ''));
+  return String(text || '')
+    .replace(new RegExp(`\\b(?:in|on|at|to|for|floor|fl|room)\\s+${escaped}(?:st|nd|rd|th)?\\b`, 'ig'), ' ')
+    .replace(new RegExp(`\\b${escapeRegExp(floorMatchedText)}\\b`, 'ig'), ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Parses natural phrases typed into the Home Quick Log box (100% offline),
+ * applies the matching pantry update, stores an undoable snapshot in `data.quickLog`,
+ * and returns `{ ok, message, entry }`.
+ */
+export function applyQuickLogCommand(data, rawText, now = new Date()) {
+  const text = String(rawText || '').trim();
+  if (!text) {
+    return {
+      ok: false,
+      message: 'Type a quick note first — e.g. "replaced whole milk in 27" or "added oat milk to 16".',
+    };
+  }
+
+  if (!Array.isArray(data.quickLog)) data.quickLog = [];
+
+  const lower = text.toLowerCase();
+  const floorHit = findFloorInQuickText(data.locations, text);
+  if (!floorHit) {
+    return {
+      ok: false,
+      message: 'Which floor? Include a floor number like "in 27", "to 16", or "2140".',
+    };
+  }
+
+  const location = floorHit.location;
+  const locTitle = formatLocationTitle(location);
+
+  function pushLogEntry(reply, undoSnapshot, locationId) {
+    const logEntry = {
+      id: generateId('qlog'),
+      text,
+      reply,
+      locationId,
+      createdAt: now.toISOString(),
+      undoSnapshot,
+      undone: false,
+    };
+    data.quickLog.unshift(logEntry);
+    if (data.quickLog.length > 12) {
+      data.quickLog.length = 12;
+    }
+    return { ok: true, message: reply, entry: logEntry };
+  }
+
+  // 1. Explicit reminder phrasing ("remind 27 ...", "reminder on 28 ...", "note 19 ...")
+  if (/^\s*(?:remind|reminder|note|todo)\b/i.test(lower) || /\b(?:reminder|remind\s+me)\b/i.test(lower)) {
+    const priority = detectUrgencyInText(lower);
+    let cleanNote = stripFloorFromNote(
+      text.replace(/^\s*(?:remind(?:\s+me)?|reminder|note|todo)\b[:\s-]*/i, ''),
+      floorHit.matchedText
+    )
+      .replace(/\s+(?:needed\s+now|can\s+wait|needed\s+next\s+run|next\s+run|urgent|asap)\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanNote) cleanNote = text;
+    const rem = addFloorReminder(data, location.id, cleanNote, priority, now);
+    if (rem) {
+      const pLabel = getUrgencyMeta(priority).label;
+      return pushLogEntry(
+        `Added reminder on ${locTitle}: "${rem.text}" (${pLabel})`,
+        { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
+        location.id
+      );
+    }
+  }
+
+  // 2. Fruit check phrasing
+  if (/\bfruit\b/.test(lower)) {
+    if (/\b(?:need|needed|low|out|empty|bring|missing|bad)\b/.test(lower)) {
+      const priority = detectUrgencyInText(lower);
+      const rem = addFloorReminder(data, location.id, 'Check / restock fruit', priority, now);
+      return pushLogEntry(
+        `Added reminder on ${locTitle}: "Check / restock fruit" (${getUrgencyMeta(priority).label})`,
+        { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
+        location.id
+      );
+    }
+    const prevEntry = { ...(data.cleaning[location.id] || {}) };
+    if (!isFruitCheckDone(prevEntry, now)) {
+      toggleFruitCheck(data, location.id, now);
+    }
+    return pushLogEntry(
+      `Marked Weekly Fruit Check done on ${locTitle}.`,
+      { kind: 'cleaning', locationId: location.id, prevEntry },
+      location.id
+    );
+  }
+
+  // 3. Morning / Last run / Deep clean phrasing
+  if (/\b(?:morning|6:30)\b/.test(lower) && /\b(?:done|did|finished|finish|clean|cleaned|check|checked|ok|good)\b/.test(lower)) {
+    const prevEntry = { ...(data.cleaning[location.id] || {}) };
+    if (!isMorningCleanDone(prevEntry, now)) {
+      toggleMorningClean(data, location.id, now);
+    }
+    return pushLogEntry(
+      `Marked Morning clean done on ${locTitle}.`,
+      { kind: 'cleaning', locationId: location.id, prevEntry },
+      location.id
+    );
+  }
+  if (/\b(?:last\s*run|finishing|12:00|12\s*pm|midday|afternoon)\b/.test(lower) && /\b(?:done|did|finished|finish|clean|cleaned|check|checked|ok|good)\b/.test(lower)) {
+    const prevEntry = { ...(data.cleaning[location.id] || {}) };
+    if (!isFinishingCleanDone(prevEntry, now)) {
+      toggleFinishingClean(data, location.id, now);
+    }
+    return pushLogEntry(
+      `Marked Last run clean done on ${locTitle}.`,
+      { kind: 'cleaning', locationId: location.id, prevEntry },
+      location.id
+    );
+  }
+  if (/\b(?:deep\s*clean|weekly\s*clean)\b/.test(lower) && /\b(?:done|did|finished|finish|clean|cleaned|ok|good)\b/.test(lower)) {
+    const prevEntry = { ...(data.cleaning[location.id] || {}) };
+    if (!isWeeklyCleanDone(prevEntry, now)) {
+      toggleWeeklyClean(data, location.id, now);
+    }
+    return pushLogEntry(
+      `Marked Weekly Deep Clean done on ${locTitle}.`,
+      { kind: 'cleaning', locationId: location.id, prevEntry },
+      location.id
+    );
+  }
+
+  // 4. Item match (Milks + Checklist supplies)
+  const itemHit = findItemInQuickText(data.items, text);
+  if (itemHit) {
+    const { item, matchedAlias } = itemHit;
+    const categoryMap = buildCategoryMap(data.categories);
+    if (!isItemEnabledOnLocation(location, item, categoryMap)) {
+      return {
+        ok: false,
+        message: `${item.name} is turned off on ${locTitle}. Turn it on under More -> Edit Floor if needed.`,
+      };
+    }
+
+    const slotBefore = { ...ensureInventorySlot(location, item) };
+    const prevLastCheckedAt = location.lastCheckedAt;
+    const explicitQty = parseExplicitQuantityBeforeItem(lower, matchedAlias, floorHit.matchedText);
+
+    const isOutPhrase = /\b(?:out\s+of|out|empty|zero|0|none|gone)\b/.test(lower);
+    const isNeedPhrase =
+      /\b(?:need|needed|low|half|running\s+low|bring|wait|later)\b/.test(lower) &&
+      !/\b(?:replaced|added|filled|refilled|restocked|stocked|put|got)\b/.test(lower);
+
+    if (isChecklistSupplyItem(item)) {
+      if (isOutPhrase || /\b(?:needed\s+now|now|urgent|asap)\b/.test(lower)) {
+        setSupplyPriority(data, location.id, item.id, 'now', now);
+        return pushLogEntry(
+          `Flagged ${locTitle} • ${item.name} as Needed now.`,
+          { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+          location.id
+        );
+      }
+      if (isNeedPhrase) {
+        const prio = detectUrgencyInText(lower);
+        setSupplyPriority(data, location.id, item.id, prio, now);
+        return pushLogEntry(
+          `Flagged ${locTitle} • ${item.name} as ${getUrgencyMeta(prio).label}.`,
+          { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+          location.id
+        );
+      }
+      setSupplyPriority(data, location.id, item.id, 'ok', now);
+      return pushLogEntry(
+        `Checked ${locTitle} • ${item.name} as stocked.`,
+        { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        location.id
+      );
+    }
+
+    // Milk item (`tracksExpiration`)
+    if (isOutPhrase) {
+      setLocationItemCount(data, location.id, item.id, 0, now);
+      return pushLogEntry(
+        `Marked ${locTitle} • ${item.name} as OUT (0).`,
+        { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        location.id
+      );
+    }
+
+    if (isNeedPhrase) {
+      const targetVal = explicitQty !== null ? explicitQty : 0.5;
+      setLocationItemCount(data, location.id, item.id, targetVal, now);
+      return pushLogEntry(
+        `Updated ${locTitle} • ${item.name} to ${formatAmount(targetVal)} (Low).`,
+        { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        location.id
+      );
+    }
+
+    // Default milk action: replaced / added / filled / stocked / fine
+    const isAddVerb =
+      /\b(?:added|add|put|brought)\b/.test(lower) &&
+      !/\b(?:replaced|replace|filled|fill|refilled)\b/.test(lower);
+    let nextCount;
+    if (explicitQty !== null) {
+      nextCount =
+        isAddVerb && slotBefore.activeCount !== null
+          ? Math.round((slotBefore.activeCount + explicitQty) * 10) / 10
+          : explicitQty;
+    } else if (isAddVerb) {
+      nextCount =
+        slotBefore.activeCount !== null && slotBefore.activeCount > 0
+          ? Math.round((slotBefore.activeCount + 1) * 10) / 10
+          : Math.max(1, slotBefore.activeTarget);
+    } else {
+      nextCount = Math.max(1, slotBefore.activeTarget);
+    }
+
+    setLocationItemCount(data, location.id, item.id, nextCount, now);
+    const actionWord = isAddVerb ? 'Added to' : 'Replaced';
+    return pushLogEntry(
+      `${actionWord} ${locTitle} • ${item.name} (now ${formatAmount(nextCount)} — Fine).`,
+      { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+      location.id
+    );
+  }
+
+  // 5. Fallback: if user typed "need X in 27", save it cleanly as a floor Reminder!
+  if (/\b(?:need|needed|bring|low|out|missing)\b/.test(lower)) {
+    const priority = detectUrgencyInText(lower);
+    let remText = stripFloorFromNote(
+      text.replace(/\b(?:i\s+need|we\s+need|need|needed)\b/i, ''),
+      floorHit.matchedText
+    )
+      .replace(/\b(?:needed\s+now|can\s+wait|next\s+run|now|urgent|asap)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!remText) remText = text;
+    const rem = addFloorReminder(data, location.id, remText, priority, now);
+    return pushLogEntry(
+      `Saved note on ${locTitle}: "${rem.text}" (${getUrgencyMeta(priority).label})`,
+      { kind: 'reminder_add', locationId: location.id, reminderId: rem.id },
+      location.id
+    );
+  }
+
+  return {
+    ok: false,
+    message: `Saw ${locTitle}, but didn't recognize which item. Try "replaced whole milk in ${location.name}" or "remind ${location.name} check tea".`,
+  };
+}
+
+export function undoQuickLogEntry(data, logId) {
+  const entry = (data.quickLog || []).find((q) => q.id === logId);
+  if (!entry || entry.undone || !entry.undoSnapshot) return false;
+
+  const snap = entry.undoSnapshot;
+  const location = data.locations.find((l) => l.id === snap.locationId);
+  if (!location) return false;
+
+  if (snap.kind === 'inventory') {
+    location.inventory[snap.itemId] = { ...snap.prevSlot };
+    location.lastCheckedAt = snap.prevLastCheckedAt;
+  } else if (snap.kind === 'reminder_add') {
+    deleteFloorReminder(data, snap.locationId, snap.reminderId);
+  } else if (snap.kind === 'cleaning') {
+    if (!data.cleaning) data.cleaning = {};
+    data.cleaning[snap.locationId] = { ...snap.prevEntry };
+  }
+
+  entry.undone = true;
   return true;
 }

@@ -13,6 +13,16 @@ export const RUN_TYPES = [
   { id: 'finishing', label: 'Finishing (12:00 PM)', shortLabel: 'Finishing' },
 ];
 
+export const URGENCY_LEVELS = [
+  { id: 'now', label: 'Needed now', shortLabel: 'Needed now', rank: 1, tone: 'red' },
+  { id: 'next', label: 'Needed next run', shortLabel: 'Next run', rank: 2, tone: 'orange' },
+  { id: 'wait', label: 'Can wait', shortLabel: 'Can wait', rank: 3, tone: 'blue' },
+];
+
+export function isChecklistSupplyItem(item) {
+  return Boolean(item && !item.tracksExpiration);
+}
+
 export const BRING_TIMINGS = [
   { id: 'morning', label: 'Morning (6:30 AM)' },
   { id: 'finishing', label: 'Finishing (12:00 PM)' },
@@ -624,6 +634,8 @@ export function getStarterFloorPresets(locId) {
   switch (locId) {
     case 'loc-27':
       return {
+        hasFruitCheck: true,
+        cleanTimerMinutes: 30,
         machines: [
           createMachine({
             id: 'mach-27-1',
@@ -655,6 +667,8 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-28':
       return {
+        hasFruitCheck: true,
+        cleanTimerMinutes: 0,
         machines: [
           createMachine({
             id: 'mach-28-1',
@@ -822,9 +836,12 @@ export function createLocation({
   active = true,
   inactiveNote = '',
   needsCart = 'unsure',
+  hasFruitCheck = false,
+  cleanTimerMinutes = 0,
   machines = [],
   notes = '',
   inventory = {},
+  reminders = [],
 }) {
   return {
     id,
@@ -833,12 +850,16 @@ export function createLocation({
     active,
     inactiveNote,
     needsCart,
+    hasFruitCheck: Boolean(hasFruitCheck),
+    cleanTimerMinutes: Number(cleanTimerMinutes) || 0,
     notes,
     notesUpdatedAt: null,
     lastCheckedAt: null,
+    enabledItemIds: [],
     disabledItemIds: [],
     machines,
     inventory,
+    reminders: Array.isArray(reminders) ? reminders : [],
     expirations: [],
   };
 }
@@ -863,6 +884,8 @@ export function createSeedLocations() {
     const preset = getStarterFloorPresets(floor.id);
     return createLocation({
       ...floor,
+      hasFruitCheck: Boolean(preset.hasFruitCheck || floor.id === 'loc-27' || floor.id === 'loc-28'),
+      cleanTimerMinutes: preset.cleanTimerMinutes ?? (floor.id === 'loc-27' ? 30 : 0),
       machines: preset.machines,
       notes: preset.notes,
       inventory: preset.inventory,
@@ -889,5 +912,6 @@ export function createInitialData(now = new Date()) {
     cleaning: {},
     bringPickedUp: {},
     contacts: [],
+    quickLog: [],
   };
 }
