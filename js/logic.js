@@ -1,6 +1,9 @@
 import {
   classifyExpiration,
+  daysBetweenLocalDates,
+  formatLocalDate,
   getFloorCleanTimerStatus,
+  getLocalDateString,
   getMachineTaskTimerStatus,
   getWorkdayDateString,
   getWorkdayWeekKey,
@@ -1737,9 +1740,167 @@ function escapeRegExp(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function findFloorInQuickText(locations, rawText) {
-  const lower = String(rawText || '').toLowerCase();
-  const cleanedForFloor = lower
+const MONTH_NAME_MAP = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function inferYearForMonthDay(month, day, now) {
+  const thisYear = now.getFullYear();
+  const todayStr = getLocalDateString(now);
+  const candThisYear = `${thisYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  if (parseLocalDateString(candThisYear)) {
+    const diff = daysBetweenLocalDates(todayStr, candThisYear);
+    if (diff !== null && diff < -30) {
+      return thisYear + 1;
+    }
+    return thisYear;
+  }
+  return thisYear;
+}
+
+/**
+ * Extracts a natural expiration date from spoken/typed Quick Log notes:
+ * e.g. "January 12 2027", "Jan 12, 2027", "Jan 12", "1/12/27", "expires 1/12", "expires tomorrow".
+ */
+export function parseNaturalExpirationDate(rawText, now = new Date()) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  // 1. ISO YYYY-MM-DD
+  const isoMatch = /\b(\d{4}-\d{2}-\d{2})\b/.exec(text);
+  if (isoMatch && parseLocalDateString(isoMatch[1])) {
+    return { dateStr: isoMatch[1], matchedText: isoMatch[0] };
+  }
+
+  // 2. Month name + Day (+ optional year), e.g. "January 12 2027", "Jan. 12th, '27", "January 12"
+  const monthFirstRe =
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*'?(\d{4}|\d{2}))?\b/i;
+  const mf = monthFirstRe.exec(text);
+  if (mf) {
+    const month = MONTH_NAME_MAP[mf[1].toLowerCase()];
+    const day = Number(mf[2]);
+    let year = mf[3] ? Number(mf[3]) : null;
+    if (year !== null && year < 100) year += 2000;
+    if (year === null) year = inferYearForMonthDay(month, day, now);
+    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (parseLocalDateString(candidate)) {
+      return { dateStr: candidate, matchedText: mf[0] };
+    }
+  }
+
+  // 3. Day + Month name (+ optional year), e.g. "12 January 2027", "12 Jan"
+  const dayFirstRe =
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:\s*,?\s*'?(\d{4}|\d{2}))?\b/i;
+  const df = dayFirstRe.exec(text);
+  if (df) {
+    const day = Number(df[1]);
+    const month = MONTH_NAME_MAP[df[2].toLowerCase()];
+    let year = df[3] ? Number(df[3]) : null;
+    if (year !== null && year < 100) year += 2000;
+    if (year === null) year = inferYearForMonthDay(month, day, now);
+    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (parseLocalDateString(candidate)) {
+      return { dateStr: candidate, matchedText: df[0] };
+    }
+  }
+
+  // 4. Full slash/dash date WITH 2- or 4-digit year ("1/12/27", "12/19/2026")
+  const fullSlashRe = /\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/;
+  const fs = fullSlashRe.exec(text);
+  if (fs) {
+    const month = Number(fs[1]);
+    const day = Number(fs[2]);
+    let year = Number(fs[3]);
+    if (year < 100) year += 2000;
+    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (parseLocalDateString(candidate)) {
+      return { dateStr: candidate, matchedText: fs[0] };
+    }
+  }
+
+  // 5. Short numeric slash date ("1/12") ONLY after expiration keyword so "1/2 full" stays fullness
+  const kwSlashRe =
+    /\b(?:exp(?:ires?|iration|iring|\.)?|best\s+by|use\s+by|good\s+(?:til|until)|dated?)\s+(\d{1,2})\/(\d{1,2})\b/i;
+  const ks = kwSlashRe.exec(text);
+  if (ks) {
+    const month = Number(ks[1]);
+    const day = Number(ks[2]);
+    const year = inferYearForMonthDay(month, day, now);
+    const candidate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (parseLocalDateString(candidate)) {
+      return { dateStr: candidate, matchedText: ks[0] };
+    }
+  }
+
+  // 6. Relative date after expiration keyword ("expires today", "expires tomorrow", "expires in 4 days")
+  const relRe =
+    /\b(?:exp(?:ires?|iration|iring|\.)?|best\s+by|use\s+by|good\s+(?:til|until))\s+(today|tomorrow|in\s+(\d{1,2})\s+days?)\b/i;
+  const rel = relRe.exec(text);
+  if (rel) {
+    let offset = 0;
+    if (/tomorrow/i.test(rel[1])) offset = 1;
+    else if (rel[2]) offset = Number(rel[2]);
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12, 0, 0, 0);
+    return { dateStr: getLocalDateString(d), matchedText: rel[0] };
+  }
+
+  return null;
+}
+
+function parseFullnessFromText(rawText, matchedAlias = '') {
+  let scrubbed = String(rawText || '').toLowerCase().replace(/['’]/g, '');
+  if (matchedAlias) {
+    scrubbed = scrubbed.replace(new RegExp(escapeRegExp(matchedAlias), 'ig'), ' ');
+  }
+  scrubbed = scrubbed.replace(/\bhalf\s+(?:and|&|n)\s+half\b/g, ' ');
+
+  if (/\b(?:1\/4|quarter\s+full|one\s+quarter|a\s+quarter)\b/.test(scrubbed)) return '1/4';
+  if (/\b(?:3\/4|three\s+quarters?(?:\s+full)?|mostly\s+full)\b/.test(scrubbed)) return '3/4';
+  if (/\b(?:1\/2(?:\s+full)?|half\s+full|halfway(?:\s+full)?|about\s+half|half\s+(?:a\s+)?(?:jug|carton|gallon|bottle)?)\b/.test(scrubbed)) {
+    return '1/2';
+  }
+  const pctMatch = /\b(\d{1,3})\s*%/.exec(scrubbed);
+  if (pctMatch) {
+    const pct = Number(pctMatch[1]);
+    if (pct === 25) return '1/4';
+    if (pct === 50) return '1/2';
+    if (pct === 75) return '3/4';
+    if (pct === 100) return 'Full';
+    if (pct > 0 && pct < 100) return `${pct}%`;
+  }
+  if (/\b(?:unopened|brand\s+new|new\s+(?:jug|carton|bottle)|full)\b/.test(scrubbed)) return 'Full';
+  return null;
+}
+
+function findFloorInQuickText(locations, rawText, expDateHit = null) {
+  let cleanedForFloor = String(rawText || '').toLowerCase();
+  if (expDateHit?.matchedText) {
+    cleanedForFloor = cleanedForFloor.replace(expDateHit.matchedText.toLowerCase(), ' ');
+  }
+  cleanedForFloor = cleanedForFloor
     .replace(/\b2\s*%/g, ' ')
     .replace(/\b2\s+percent\b/g, ' ')
     .replace(/\b\d{1,2}\s*\/\s*\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
@@ -1884,11 +2045,12 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
   if (!Array.isArray(data.quickLog)) data.quickLog = [];
 
   const lower = text.toLowerCase();
-  const floorHit = findFloorInQuickText(data.locations, text);
+  const expDateHit = parseNaturalExpirationDate(text, now);
+  const floorHit = findFloorInQuickText(data.locations, text, expDateHit);
   if (!floorHit) {
     return {
       ok: false,
-      message: 'Which floor? Include a floor number like "in 27", "to 16", or "2140".',
+      message: 'Which floor? Include a floor number like "in 27", "to 16", or "floor 2140".',
     };
   }
 
@@ -2039,7 +2201,15 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
     }
 
     // Milk item (`tracksExpiration`)
-    if (isOutPhrase) {
+    const fullness = parseFullnessFromText(text, matchedAlias);
+    const isReplaceVerb = /\b(?:replaced|replace|filled|fill|refilled|restocked|stocked)\b/.test(lower);
+    const isAddVerb = /\b(?:added|add|put|brought)\b/.test(lower) && !isReplaceVerb;
+    const isObservationPhrase =
+      Boolean(expDateHit) ||
+      fullness !== null ||
+      /\b(?:there\s+(?:is|are)|i\s+(?:see|have|found)|has)\b/.test(lower);
+
+    if (isOutPhrase && !expDateHit && fullness === null) {
       setLocationItemCount(data, location.id, item.id, 0, now);
       return pushLogEntry(
         `Marked ${locTitle} • ${item.name} as OUT (0).`,
@@ -2048,7 +2218,7 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
       );
     }
 
-    if (isNeedPhrase) {
+    if (isNeedPhrase && !expDateHit && fullness === null) {
       const targetVal = explicitQty !== null ? explicitQty : 0.5;
       setLocationItemCount(data, location.id, item.id, targetVal, now);
       return pushLogEntry(
@@ -2058,30 +2228,67 @@ export function applyQuickLogCommand(data, rawText, now = new Date()) {
       );
     }
 
-    // Default milk action: replaced / added / filled / stocked / fine
-    const isAddVerb =
-      /\b(?:added|add|put|brought)\b/.test(lower) &&
-      !/\b(?:replaced|replace|filled|fill|refilled)\b/.test(lower);
-    let nextCount;
+    // Determine updated milk count
+    let nextCount = slotBefore.activeCount;
     if (explicitQty !== null) {
       nextCount =
         isAddVerb && slotBefore.activeCount !== null
           ? Math.round((slotBefore.activeCount + explicitQty) * 10) / 10
           : explicitQty;
     } else if (isAddVerb) {
+      const addAmt = fullness === '1/2' || fullness === '1/4' ? 0.5 : 1;
       nextCount =
         slotBefore.activeCount !== null && slotBefore.activeCount > 0
-          ? Math.round((slotBefore.activeCount + 1) * 10) / 10
+          ? Math.round((slotBefore.activeCount + addAmt) * 10) / 10
+          : fullness === '1/2' || fullness === '1/4'
+          ? 0.5
           : Math.max(1, slotBefore.activeTarget);
+    } else if (fullness === '1/2' || fullness === '1/4') {
+      nextCount = 0.5;
+    } else if (fullness === 'Full' || fullness === '3/4' || isReplaceVerb) {
+      nextCount = Math.max(1, slotBefore.activeTarget);
+    } else if (isObservationPhrase) {
+      if (slotBefore.activeCount === null || slotBefore.activeCount === 0) {
+        nextCount = Math.max(1, slotBefore.activeTarget);
+      }
     } else {
       nextCount = Math.max(1, slotBefore.activeTarget);
     }
 
     setLocationItemCount(data, location.id, item.id, nextCount, now);
-    const actionWord = isAddVerb ? 'Added to' : 'Replaced';
+
+    let addedExp = null;
+    if (expDateHit) {
+      const expQty = explicitQty !== null && Number.isInteger(explicitQty) && explicitQty > 0 ? explicitQty : 1;
+      const expFullness = fullness || (isReplaceVerb || isAddVerb ? 'Full' : null);
+      addedExp = addLocationExpiration(
+        data,
+        location.id,
+        item.id,
+        expDateHit.dateStr,
+        expQty,
+        expFullness,
+        now
+      );
+    }
+
+    const updatedStatus = getItemStockStatus(ensureInventorySlot(location, item), item);
+    const statusLabel = updatedStatus === 'low' ? 'Low' : updatedStatus === 'out' ? 'OUT' : 'Fine';
+    const actionWord = expDateHit ? 'Logged' : isAddVerb ? 'Added to' : isReplaceVerb ? 'Replaced' : 'Updated';
+    const expSummary = addedExp
+      ? ` • Exp ${formatLocalDate(addedExp.date)}${addedExp.fullness ? ` (${addedExp.fullness})` : ''}`
+      : '';
+
     return pushLogEntry(
-      `${actionWord} ${locTitle} • ${item.name} (now ${formatAmount(nextCount)} — Fine).`,
-      { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+      `${actionWord} ${locTitle} • ${item.name} (${formatAmount(nextCount)} — ${statusLabel})${expSummary}.`,
+      {
+        kind: 'inventory',
+        locationId: location.id,
+        itemId: item.id,
+        prevSlot: slotBefore,
+        prevLastCheckedAt,
+        addedExpirationId: addedExp ? addedExp.id : null,
+      },
       location.id
     );
   }
@@ -2122,6 +2329,9 @@ export function undoQuickLogEntry(data, logId) {
   if (snap.kind === 'inventory') {
     location.inventory[snap.itemId] = { ...snap.prevSlot };
     location.lastCheckedAt = snap.prevLastCheckedAt;
+    if (snap.addedExpirationId) {
+      deleteLocationExpiration(data, snap.locationId, snap.addedExpirationId);
+    }
   } else if (snap.kind === 'reminder_add') {
     deleteFloorReminder(data, snap.locationId, snap.reminderId);
   } else if (snap.kind === 'cleaning') {

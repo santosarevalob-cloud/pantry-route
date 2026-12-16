@@ -646,3 +646,44 @@ test('Quick Log parses natural offline commands (milk, supplies, cleaning, fruit
   // Missing floor returns helpful ok: false without modifying data
   assert.equal(applyQuickLogCommand(data, 'replaced whole milk', now).ok, false);
 });
+
+test('Quick Log parses natural milk fullness and expiration dates (including January 12 2027) and Undoes cleanly', () => {
+  const now = localTime(2026, 12, 16, 7, 45);
+  const data = createInitialData(now);
+  const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
+  const f27 = data.locations.find((l) => l.name === '27');
+  const f16 = data.locations.find((l) => l.name === '16');
+
+  // Exact user phrasing: Soy milk half full expiring January 12 2027 on floor 2140
+  const soyRes = applyQuickLogCommand(
+    data,
+    'floor 2140, there is soy milk it’s half full, and it expires January 12 2027',
+    now
+  );
+  assert.equal(soyRes.ok, true);
+  assert.equal(f2140.inventory['item-soy-milk'].activeCount, 0.5);
+  assert.equal(f2140.expirations.length, 1);
+  assert.equal(f2140.expirations[0].itemId, 'item-soy-milk');
+  assert.equal(f2140.expirations[0].date, '2027-01-12');
+  assert.equal(f2140.expirations[0].fullness, '1/2');
+  assert.equal(f2140.expirations[0].qty, 1);
+
+  // Undo removes BOTH the count AND the expiration date
+  assert.equal(undoQuickLogEntry(data, soyRes.entry.id), true);
+  assert.equal(f2140.inventory['item-soy-milk'].activeCount, null);
+  assert.equal(f2140.expirations.length, 0);
+
+  // "half and half" item name does not confuse fullness when it says "it is full"
+  const hhRes = applyQuickLogCommand(data, 'floor 27 there is half and half it is full expires Jan 10', now);
+  assert.equal(hhRes.ok, true);
+  assert.equal(f27.inventory['item-half-and-half'].activeCount, 1);
+  assert.equal(f27.expirations[0].date, '2027-01-10'); // Smart next-year rollover from Dec 16 -> Jan 10
+  assert.equal(f27.expirations[0].fullness, 'Full');
+
+  // Date day "13" inside "January 13 2027" must not hijack Floor 16 -> Floor 13!
+  const f16Res = applyQuickLogCommand(data, 'oat milk on 16 1/4 full exp 1/13/27', now);
+  assert.equal(f16Res.ok, true);
+  assert.equal(f16.inventory['item-oat-milk'].activeCount, 0.5);
+  assert.equal(f16.expirations[0].date, '2027-01-13');
+  assert.equal(f16.expirations[0].fullness, '1/4');
+});

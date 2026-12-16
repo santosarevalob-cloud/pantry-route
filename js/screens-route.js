@@ -1007,7 +1007,7 @@ export function renderHomeScreen({
     : `
       <div class="quick-log-examples">
         <button type="button" class="quick-example-chip" data-qlog-example="replaced whole milk in 27">Try: "replaced whole milk in 27"</button>
-        <button type="button" class="quick-example-chip" data-qlog-example="added oat milk to 16">Try: "added oat milk to 16"</button>
+        <button type="button" class="quick-example-chip" data-qlog-example="floor 2140, soy milk half full, expires Jan 12 2027">Try: "2140 soy milk half full exp Jan 12"</button>
       </div>
     `;
 
