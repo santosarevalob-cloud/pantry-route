@@ -31,6 +31,7 @@ import {
   markAllRemindersDone,
   markBringLineDelivered,
   promoteAgedCanWaitItems,
+  replaceMilkExpiration,
   setFloorRunStatus,
   setLocationItemConfig,
   setLocationItemCount,
@@ -66,7 +67,7 @@ test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, 
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 9);
+  assert.equal(data.dataVersion, 10);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -105,8 +106,8 @@ test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, 
 
   const f27 = data.locations.find((l) => l.name === '27 - Front');
   const f28 = data.locations.find((l) => l.name === '28');
-  assert.equal(f27.hasFruitCheck, true);
-  assert.equal(f28.hasFruitCheck, true);
+  assert.equal(f27.hasFruitCheck, false);
+  assert.equal(f28.hasFruitCheck, false);
   assert.equal(f27.cleanTimerMinutes, 0);
 
   const f19 = data.locations.find((l) => l.name === '19');
@@ -367,7 +368,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 9);
+  assert.equal(upgraded.dataVersion, 10);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -377,9 +378,9 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.ok(upgraded.items.some((i) => i.name === 'Earl Grey'));
   assert.ok(upgraded.items.some((i) => i.id === 'item-whole-milk' && i.name === 'Whole'));
 
-  // Preserved user's counts, targets, notes, expirations, cleaning, contacts, and v6 checklist upgrade
+  // Preserved user's counts, targets, notes, expirations, cleaning, contacts, and v10 cleanup
   const f27 = upgraded.locations.find((l) => l.id === 'loc-27');
-  assert.equal(f27.hasFruitCheck, true);
+  assert.equal(f27.hasFruitCheck, false);
   assert.equal(f27.inventory['item-whole-milk'].activeCount, 1);
   assert.equal(f27.inventory['item-whole-milk'].activeTarget, 4);
   assert.equal(f27.inventory['item-custom-tea'].checkStatus, 'ok');
@@ -406,7 +407,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 9);
+  assert.equal(upgraded.dataVersion, 10);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -425,7 +426,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 9);
+  assert.equal(upgraded.dataVersion, 10);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -716,25 +717,26 @@ test('Quick Log v2 handles multi-item sentences, dictation typos, tossing expire
   const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
 
   // 1. Multi-item batch in one breath + bare follow-up ("need cups and lids now") + batch Undo
+  const f27Back = data.locations.find((l) => l.id === 'loc-27-back');
   const multi = applyQuickLogCommand(
     data,
-    'floor 27, replaced whole milk, soy milk is half full expires Jan 12 2027, need cups and lids now',
+    'floor 27 back, replaced whole milk, soy milk is half full expires Jan 12 2027, need cups and lids now',
     now
   );
   assert.equal(multi.ok, true);
-  assert.equal(f27.inventory['item-whole-milk'].activeCount, 1);
-  assert.equal(f27.inventory['item-soy-milk'].activeCount, 0.5);
-  assert.equal(f27.expirations.length, 1);
-  assert.equal(f27.expirations[0].date, '2027-01-12');
-  assert.equal(f27.inventory['item-cups'].checkStatus, 'now');
-  assert.equal(f27.inventory['item-lids'].checkStatus, 'now');
+  assert.equal(f27Back.inventory['item-whole-milk'].activeCount, 1);
+  assert.equal(f27Back.inventory['item-soy-milk'].activeCount, 0.5);
+  assert.equal(f27Back.expirations.length, 1);
+  assert.equal(f27Back.expirations[0].date, '2027-01-12');
+  assert.equal(f27Back.inventory['item-cups'].checkStatus, 'now');
+  assert.equal(f27Back.inventory['item-lids'].checkStatus, 'now');
 
   assert.equal(undoQuickLogEntry(data, multi.entry.id), true);
-  assert.equal(f27.inventory['item-whole-milk'].activeCount, null);
-  assert.equal(f27.inventory['item-soy-milk'].activeCount, null);
-  assert.equal(f27.expirations.length, 0);
-  assert.equal(f27.inventory['item-cups'].checkStatus, null);
-  assert.equal(f27.inventory['item-lids'].checkStatus, null);
+  assert.equal(f27Back.inventory['item-whole-milk'].activeCount, null);
+  assert.equal(f27Back.inventory['item-soy-milk'].activeCount, null);
+  assert.equal(f27Back.expirations.length, 0);
+  assert.equal(f27Back.inventory['item-cups'].checkStatus, null);
+  assert.equal(f27Back.inventory['item-lids'].checkStatus, null);
 
   // 2. Typo & iPhone dictation tolerance ("oak milk", "whloe milk", "splender")
   assert.equal(applyQuickLogCommand(data, 'oak milk in 27', now).ok, true);
@@ -790,7 +792,7 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   setLocationItemCount(v6, f27v6.id, 'item-whole-milk', 0.5, tueMorning);
 
   const data = migrateData(v6);
-  assert.equal(data.dataVersion, 9);
+  assert.equal(data.dataVersion, 10);
 
   const catMap = buildCategoryMap(data.categories);
   const skim = data.items.find((i) => i.id === 'item-skim-milk');
@@ -901,7 +903,7 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   setLocationItemCount(v7, 'loc-27', 'item-whole-milk', 0.5, now);
 
   const data = migrateData(v7);
-  assert.equal(data.dataVersion, 9);
+  assert.equal(data.dataVersion, 10);
   const catMap = buildCategoryMap(data.categories);
 
   const front = data.locations.find((l) => l.id === 'loc-27');
@@ -911,12 +913,15 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   assert.equal(front.name, '27 - Front');
   assert.equal(back.name, '27 - Back');
   assert.equal(front.inventory['item-whole-milk'].activeCount, 0.5);
-  assert.equal(front.hasFruitCheck, true);
+  assert.equal(front.hasFruitCheck, false);
   assert.equal(front.cleanTimerMinutes, 0);
 
-  // Front: has pods/cups/sugar/milk, NO tableware/espresso/powders/CO2
+  // Front: has pods/sugar/milk, NO tableware/supplies/espresso/powders/CO2
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-nespresso-pods'), catMap), true);
-  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-cups'), catMap), true);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-cups'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-lids'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-stirrers'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-sleeves'), catMap), false);
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-forks'), catMap), false);
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-plates'), catMap), false);
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-compass-emblem'), catMap), false);
@@ -972,7 +977,7 @@ test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps
     createdAt: wed.toISOString(),
   });
   const data = migrateData(v8);
-  assert.equal(data.dataVersion, 9);
+  assert.equal(data.dataVersion, 10);
   const f17 = data.locations.find((l) => l.id === 'loc-17');
   assert.equal(f17.cleanTimerMinutes, 0);
   assert.equal(f17.expirations[0].photoDataUrl, 'data:image/jpeg;base64,AAAA');
@@ -1011,13 +1016,30 @@ test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps
   assert.equal(f17.inventory['item-whole-milk'].milkAlertPriority, 'next');
   assert.equal(rem.priority, 'next');
 
-  // Exact alert hierarchy ranks
+  // Exact alert hierarchy ranks (Needed next run & Expiring soon ABOVE Out of milk!)
   assert.ok(getUrgencyRank('expired') < getUrgencyRank('now'));
-  assert.ok(getUrgencyRank('now') < getUrgencyRank('out'));
-  assert.ok(getUrgencyRank('out') < getUrgencyRank('expiring_soon'));
+  assert.ok(getUrgencyRank('now') < getUrgencyRank('expiring_soon'));
   assert.ok(getUrgencyRank('expiring_soon') < getUrgencyRank('next'));
-  assert.ok(getUrgencyRank('next') < getUrgencyRank('low'));
+  assert.ok(getUrgencyRank('next') < getUrgencyRank('out'));
+  assert.ok(getUrgencyRank('out') < getUrgencyRank('low'));
   assert.ok(getUrgencyRank('low') < getUrgencyRank('wait'));
+
+  // Direct replaceMilkExpiration swaps old date(s) -> Full + new date, with full Undo
+  addLocationExpiration(data, f17.id, 'item-2pct-milk', '2026-12-10', 1, 'Full', thu);
+  setLocationItemCount(data, f17.id, 'item-2pct-milk', 0.5, thu);
+  const repl = replaceMilkExpiration(data, f17.id, 'item-2pct-milk', '2027-01-20', thu);
+  assert.ok(repl);
+  assert.equal(f17.inventory['item-2pct-milk'].activeCount, 1);
+  assert.deepEqual(
+    f17.expirations.filter((e) => e.itemId === 'item-2pct-milk').map((e) => e.date),
+    ['2027-01-20']
+  );
+  assert.equal(undoBatchAction(data, repl.undoSnapshot), true);
+  assert.equal(f17.inventory['item-2pct-milk'].activeCount, 0.5);
+  assert.deepEqual(
+    f17.expirations.filter((e) => e.itemId === 'item-2pct-milk').map((e) => e.date),
+    ['2026-12-10']
+  );
 
   // Milk override moves Out of milk to Needed now (distinct from default plum Out list)
   const alertsBefore = computeAlerts(data, thu);

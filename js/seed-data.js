@@ -81,6 +81,10 @@ export const FLOOR_27_FRONT_DISABLED_ITEM_IDS = [
   'item-forks',
   'item-knives',
   'item-spoons',
+  'item-stirrers',
+  'item-cups',
+  'item-lids',
+  'item-sleeves',
   'item-illy-regular',
   'item-illy-decaf',
   'item-la-colombe',
@@ -849,7 +853,7 @@ export function getStarterFloorPresets(locId) {
   switch (locId) {
     case 'loc-27':
       return {
-        hasFruitCheck: true,
+        hasFruitCheck: false,
         cleanTimerMinutes: 0,
         espressoPowderSchedule: 'daily',
         disabledItemIds: [...FLOOR_27_FRONT_DISABLED_ITEM_IDS],
@@ -895,7 +899,7 @@ export function getStarterFloorPresets(locId) {
       };
     case 'loc-28':
       return {
-        hasFruitCheck: true,
+        hasFruitCheck: false,
         cleanTimerMinutes: 0,
         machines: [
           createMachine({
@@ -1132,7 +1136,7 @@ export function createSeedLocations() {
     if (floor.id !== 'loc-21-2140') disabledSet.add('item-coconut-milk');
     return createLocation({
       ...floor,
-      hasFruitCheck: Boolean(preset.hasFruitCheck || floor.id === 'loc-27' || floor.id === 'loc-28'),
+      hasFruitCheck: false,
       cleanTimerMinutes: 0,
       espressoPowderSchedule: preset.espressoPowderSchedule || 'daily',
       disabledItemIds: Array.from(disabledSet),

@@ -618,7 +618,28 @@ function upgradeFromV8ToV9(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v9.
+ * Upgrades v9 data to v10:
+ * - Removes weekly fruit check flags across all floors.
+ * - Hides Supplies (stirrers, cups, lids, sleeves) on Floor 27 - Front by default.
+ */
+function upgradeFromV9ToV10(input) {
+  const suppliesIds = ['item-stirrers', 'item-cups', 'item-lids', 'item-sleeves'];
+  for (const loc of input.locations || []) {
+    loc.hasFruitCheck = false;
+    if (loc.id === 'loc-27') {
+      if (!Array.isArray(loc.disabledItemIds)) loc.disabledItemIds = [];
+      if (!Array.isArray(loc.enabledItemIds)) loc.enabledItemIds = [];
+      for (const sid of suppliesIds) {
+        if (!loc.disabledItemIds.includes(sid)) loc.disabledItemIds.push(sid);
+      }
+      loc.enabledItemIds = loc.enabledItemIds.filter((id) => !suppliesIds.includes(id));
+    }
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v10.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -651,6 +672,9 @@ export function migrateData(raw) {
   }
   if (version < 9) {
     input = upgradeFromV8ToV9(input);
+  }
+  if (version < 10) {
+    input = upgradeFromV9ToV10(input);
   }
 
   const base = createInitialData();

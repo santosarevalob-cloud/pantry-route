@@ -803,14 +803,6 @@ export function renderEditFloorScreen({
           </select>
         </div>
 
-        <label class="switch-row">
-          <div>
-            <div class="field-label">Weekly fruit check</div>
-            <div class="small muted">Shows a weekly fruit check task on this floor.</div>
-          </div>
-          <input id="ef-fruit" type="checkbox" class="switch-input" ${floor.hasFruitCheck ? 'checked' : ''}>
-        </label>
-
         <div class="field">
           <label class="field-label" for="ef-espresso-schedule">Espresso &amp; powders schedule</label>
           <select id="ef-espresso-schedule" class="select">
@@ -845,7 +837,7 @@ export function renderEditFloorScreen({
         floor.active = root.querySelector('#ef-active').checked;
         floor.inactiveNote = root.querySelector('#ef-inactive-note').value.trim();
         floor.needsCart = root.querySelector('#ef-cart').value;
-        floor.hasFruitCheck = Boolean(root.querySelector('#ef-fruit').checked);
+        floor.hasFruitCheck = false;
         floor.cleanTimerMinutes = 0;
         const schedSel = root.querySelector('#ef-espresso-schedule')?.value;
         floor.espressoPowderSchedule =

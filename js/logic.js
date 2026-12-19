@@ -253,9 +253,9 @@ export function getLocationItemEntry(location, item) {
  * Shared urgency hierarchy:
  * 1 = Expired (most critical, crimson)
  * 2 = Needed now (coral-red)
- * 3 = Out of milk (distinct plum)
- * 4 = Expiring soon / weekend milk (amber)
- * 5 = Needed next run (amber)
+ * 3 = Expiring soon / weekend milk (amber)
+ * 4 = Needed next run (amber)
+ * 5 = Out of milk (distinct plum)
  * 6 = Low milk (ochre/honey)
  * 7 = Can wait (slate blue)
  * 8 = Unchecked / Not counted yet (gray)
@@ -264,9 +264,9 @@ export function getLocationItemEntry(location, item) {
 export function getUrgencyRank(status) {
   if (status === 'expired') return 1;
   if (status === 'now') return 2;
-  if (status === 'out') return 3;
-  if (status === 'expiring_soon') return 4;
-  if (status === 'next') return 5;
+  if (status === 'expiring_soon') return 3;
+  if (status === 'next') return 4;
+  if (status === 'out') return 5;
   if (status === 'low') return 6;
   if (status === 'wait') return 7;
   if (status === 'uncounted' || status === null || status === undefined) return 8;
@@ -706,13 +706,16 @@ export function getLocationStatusSummary(
     (alerts.checklistNow || []).some((a) => a.location.id === location.id) ||
     (alerts.remindersNow || []).some((a) => a.location.id === location.id);
 
+  const hasNextOrSoon =
+    alerts.expiringSoon.some((a) => a.location.id === location.id) ||
+    (alerts.checklistNext || []).some((a) => a.location.id === location.id) ||
+    (alerts.remindersNext || []).some((a) => a.location.id === location.id);
+
   const hasPlum = alerts.out.some((a) => a.location.id === location.id);
 
   const hasOrange =
-    alerts.expiringSoon.some((a) => a.location.id === location.id) ||
+    hasNextOrSoon ||
     alerts.low.some((a) => a.location.id === location.id) ||
-    (alerts.checklistNext || []).some((a) => a.location.id === location.id) ||
-    (alerts.remindersNext || []).some((a) => a.location.id === location.id) ||
     alerts.reserveLow.some((a) => a.location.id === location.id);
 
   const hasBlue =
@@ -725,12 +728,15 @@ export function getLocationStatusSummary(
   if (hasRed) {
     color = 'red';
     statusText = 'Needed now';
+  } else if (hasNextOrSoon) {
+    color = 'orange';
+    statusText = 'Next run / Soon';
   } else if (hasPlum) {
     color = 'plum';
     statusText = 'Out of milk';
   } else if (hasOrange) {
     color = 'orange';
-    statusText = 'Next run / Low';
+    statusText = 'Low milk';
   } else if (hasBlue) {
     color = 'blue';
     statusText = 'Can wait';
@@ -1689,6 +1695,50 @@ export function addLocationExpiration(
   location.expirations.push(entry);
   location.expirations.sort((a, b) => a.date.localeCompare(b.date));
   return entry;
+}
+
+/**
+ * Replaces a milk carton cleanly: removes all old expiration dates for this milk on this floor,
+ * sets Active count to target (Full), clears snooze/priority overrides, saves the new expiration date,
+ * and returns a full Undo snapshot.
+ */
+export function replaceMilkExpiration(data, locationId, itemId, newDateStr, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return null;
+  if (!parseLocalDateString(newDateStr)) return null;
+
+  const prevSlot = { ...ensureInventorySlot(location, item) };
+  const prevLastCheckedAt = location.lastCheckedAt;
+  const removedExpirations = (location.expirations || [])
+    .filter((exp) => exp.itemId === itemId)
+    .map((exp) => ({ ...exp }));
+
+  location.expirations = (location.expirations || []).filter((exp) => exp.itemId !== itemId);
+
+  const slot = ensureInventorySlot(location, item);
+  slot.activeCount = Math.max(1, slot.activeTarget || 1);
+  slot.alertSnoozedWorkday = null;
+  slot.milkAlertPriority = null;
+  slot.flaggedWorkday = null;
+  location.lastCheckedAt = now.toISOString();
+
+  const added = addLocationExpiration(data, locationId, itemId, newDateStr, 1, 'Full', now);
+  if (!added) return null;
+
+  return {
+    entry: added,
+    removedCount: removedExpirations.length,
+    undoSnapshot: {
+      kind: 'inventory',
+      locationId,
+      itemId,
+      prevSlot,
+      prevLastCheckedAt,
+      addedExpirationId: added.id,
+      removedExpirations,
+    },
+  };
 }
 
 export function deleteLocationExpiration(data, locationId, expirationId) {

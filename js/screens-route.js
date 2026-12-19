@@ -7,7 +7,6 @@ import {
   getDefaultRunId,
   getLocalDateString,
   isAfterWorkdayReset,
-  isFruitCheckDone,
   parseFlexibleDateInput,
 } from './dates.js';
 import {
@@ -45,6 +44,7 @@ import {
   markAllRemindersDone,
   markBringLineDelivered,
   markLocationChecked,
+  replaceMilkExpiration,
   setFloorReminderPriority,
   setFloorRunStatus,
   setLocationItemConfig,
@@ -56,7 +56,6 @@ import {
   stepLocationItemCount,
   stepLocationReserveCount,
   toggleFloorReminderDone,
-  toggleFruitCheck,
   toggleSupplyChecked,
   touchFloorInProgress,
   undoBatchAction,
@@ -64,7 +63,7 @@ import {
   unsnoozeLowAlert,
 } from './logic.js';
 import { getMilkGraphicHtml, getSnackGraphicHtml, getSnackPhotoKey } from './milk-art.js';
-import { FULLNESS_OPTIONS, RUN_TYPES, URGENCY_LEVELS } from './seed-data.js';
+import { RUN_TYPES, URGENCY_LEVELS } from './seed-data.js';
 import {
   confirmAction,
   escapeHtml,
@@ -321,55 +320,56 @@ function openAddMilkDateModal({
   item,
   now,
   activeRun = getDefaultRunId(now),
+  replaceMode = false,
   commit,
   rerender,
 }) {
-  const addDaysStr = (days) => {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 12, 0, 0, 0);
-    return getLocalDateString(d);
-  };
+  const expiringSoonDays = state.settings.expiringSoonDays;
+  const currentExps = (floor.expirations || []).filter((e) => e.itemId === item.id);
+  const hasExpired = currentExps.some(
+    (e) => classifyExpiration(e.date, expiringSoonDays, now)?.status === 'expired'
+  );
 
-  let selectedFullness = '';
-  let capturedPhotoDataUrl = null;
+  const currentDatesHtml = currentExps.length
+    ? currentExps
+        .map((exp) => {
+          const cls = classifyExpiration(exp.date, expiringSoonDays, now);
+          const extra = cls ? ` • ${cls.label}` : '';
+          return `<div class="small" style="font-weight:600">${escapeHtml(formatLocalDate(exp.date) + extra)}</div>`;
+        })
+        .join('')
+    : `<div class="small muted">No date saved yet</div>`;
 
   openModal({
-    title: `${item.name} — Add Date`,
+    title: replaceMode ? `Replace ${item.name} — ${formatLocationTitle(floor)}` : `${item.name} — Expiration Date`,
     bodyHtml: `
       <form id="milk-date-form" class="card-stack">
-        <div class="field">
-          <div class="field-label">Quick pick date</div>
-          <div class="pick-row">
-            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(0))}">Today</button>
-            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(3))}">+3 days</button>
-            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(5))}">+5 days</button>
-            <button type="button" class="pick-pill" data-quick-date="${escapeHtml(addDaysStr(7))}">+7 days</button>
+        <div class="current-date-box${hasExpired ? ' is-expired' : ''}">
+          <div class="small muted" style="font-weight:600;text-transform:uppercase;font-size:0.72rem;letter-spacing:0.05em">
+            ${replaceMode ? 'Current date (will be replaced)' : 'Current milk date'}
           </div>
+          ${currentDatesHtml}
+        </div>
+
+        <button type="button" class="scan-text-btn" id="md-scan-btn">
+          ${ICONS.camera}
+          <span>Scan date from jug (iPhone Scan Text)</span>
+        </button>
+        <div id="md-scan-hint" class="small muted" hidden>
+          Tap inside the date box below, then tap the iPhone <strong>Scan Text</strong> icon on the keyboard or menu to read the printed date offline.
         </div>
 
         <div class="field">
-          <div class="field-label">Snap date photo (optional)</div>
-          <div class="small muted">Saves a quick snapshot next to the date while you type it.</div>
-          <div id="md-photo-preview-wrap" hidden>
-            <img id="md-photo-preview" alt="Date photo preview" class="date-photo-preview">
-            <button type="button" class="btn btn-secondary btn-compact" id="md-photo-remove">Remove Photo</button>
-          </div>
-          <label class="btn btn-secondary btn-block photo-snap-btn" for="md-photo-input">
-            ${ICONS.camera}
-            <span id="md-photo-label">Snap Date Photo</span>
-            <input id="md-photo-input" type="file" accept="image/*" capture="environment" class="sr-only-input">
-          </label>
-        </div>
-
-        <div class="field">
-          <label class="field-label" for="md-date-input">Expiration date</label>
+          <label class="field-label" for="md-date-input">${replaceMode ? 'New expiration date' : 'Expiration date'}</label>
           <div class="date-input-combo">
             <input
               id="md-date-input"
               type="text"
               class="input"
               required
-              value="${escapeHtml(getLocalDateString(now))}"
-              placeholder="12/24, Dec 24, or 2026-12-24"
+              value=""
+              placeholder="12/24, Dec 24, or tap 📅"
+              autocomplete="off"
             >
             <label class="btn btn-secondary btn-compact date-calendar-btn" for="md-date-picker" title="Open calendar">
               <span aria-hidden="true">📅</span>
@@ -379,64 +379,22 @@ function openAddMilkDateModal({
           <div id="md-date-preview" class="small muted"></div>
         </div>
 
-        <div class="field">
-          <div class="field-label">How full? (optional)</div>
-          <div class="pick-row">
-            ${FULLNESS_OPTIONS.map(
-              (opt) => `<button type="button" class="pick-pill" data-full-pick="${escapeHtml(opt)}">${escapeHtml(opt)}</button>`
-            ).join('')}
-            <button type="button" class="pick-pill" data-full-pick="custom">Other %</button>
-          </div>
-        </div>
-
-        <div class="field" id="md-pct-wrap" hidden>
-          <label class="field-label" for="md-pct-input">Percent full</label>
-          <input id="md-pct-input" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="For example: 60">
-        </div>
-
-        <div class="field">
-          <label class="field-label" for="md-qty-input">How many? (optional)</label>
-          <input id="md-qty-input" type="text" inputmode="numeric" pattern="[0-9]*" class="input" placeholder="Leave blank if 1">
-        </div>
-
-        <button type="submit" class="btn btn-primary btn-block">Save Date</button>
+        <button type="submit" class="btn btn-primary btn-block">${replaceMode ? 'Save & Replace' : 'Save Date'}</button>
       </form>
     `,
     onMount(modalRoot, close) {
       const dateInput = modalRoot.querySelector('#md-date-input');
       const pickerInput = modalRoot.querySelector('#md-date-picker');
       const datePreview = modalRoot.querySelector('#md-date-preview');
-      const pctWrap = modalRoot.querySelector('#md-pct-wrap');
-      const pctInput = modalRoot.querySelector('#md-pct-input');
-      const photoInput = modalRoot.querySelector('#md-photo-input');
-      const photoPreviewWrap = modalRoot.querySelector('#md-photo-preview-wrap');
-      const photoPreviewImg = modalRoot.querySelector('#md-photo-preview');
-      const photoLabel = modalRoot.querySelector('#md-photo-label');
-      const photoRemoveBtn = modalRoot.querySelector('#md-photo-remove');
-
-      photoInput.addEventListener('change', async () => {
-        const file = photoInput.files?.[0];
-        if (!file) return;
-        try {
-          capturedPhotoDataUrl = await compressImageFileToDataUrl(file, 640, 0.65);
-          photoPreviewImg.src = capturedPhotoDataUrl;
-          photoPreviewWrap.hidden = false;
-          photoLabel.textContent = 'Retake Date Photo';
-          dateInput.focus();
-        } catch {
-          showToast('Could not read that photo');
-        }
-      });
-
-      photoRemoveBtn.addEventListener('click', () => {
-        capturedPhotoDataUrl = null;
-        photoInput.value = '';
-        photoPreviewImg.removeAttribute('src');
-        photoPreviewWrap.hidden = true;
-        photoLabel.textContent = 'Snap Date Photo';
-      });
+      const scanBtn = modalRoot.querySelector('#md-scan-btn');
+      const scanHint = modalRoot.querySelector('#md-scan-hint');
 
       const refreshDatePreview = () => {
+        if (!dateInput.value.trim()) {
+          datePreview.style.color = '';
+          datePreview.textContent = 'Type 12/24, Dec 24, or pick from 📅 calendar';
+          return;
+        }
         const iso = parseFlexibleDateInput(dateInput.value, new Date());
         if (iso) {
           datePreview.style.color = '';
@@ -449,61 +407,48 @@ function openAddMilkDateModal({
       };
       refreshDatePreview();
 
-      dateInput.addEventListener('input', () => {
-        modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
-        refreshDatePreview();
+      scanBtn.addEventListener('click', () => {
+        scanHint.hidden = false;
+        dateInput.focus();
       });
+
+      dateInput.addEventListener('input', refreshDatePreview);
 
       pickerInput.addEventListener('change', () => {
         if (pickerInput.value) {
           dateInput.value = pickerInput.value;
-          modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
           refreshDatePreview();
         }
-      });
-
-      modalRoot.querySelectorAll('[data-quick-date]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          dateInput.value = btn.dataset.quickDate;
-          modalRoot.querySelectorAll('[data-quick-date]').forEach((b) => b.classList.remove('is-active'));
-          btn.classList.add('is-active');
-          refreshDatePreview();
-        });
-      });
-
-      modalRoot.querySelectorAll('[data-full-pick]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const val = btn.dataset.fullPick;
-          if (selectedFullness === val) {
-            selectedFullness = '';
-            btn.classList.remove('is-active');
-            pctWrap.hidden = true;
-          } else {
-            selectedFullness = val;
-            modalRoot.querySelectorAll('[data-full-pick]').forEach((b) => b.classList.remove('is-active'));
-            btn.classList.add('is-active');
-            pctWrap.hidden = val !== 'custom';
-            if (val === 'custom') pctInput.focus();
-          }
-        });
       });
 
       modalRoot.querySelector('#milk-date-form').addEventListener('submit', async (e) => {
         e.preventDefault();
         const dateVal = parseFlexibleDateInput(dateInput.value, new Date());
         if (!dateVal) {
-          showToast('Enter a date like 12/24, Dec 24, or tap the calendar');
+          showToast('Enter a date like 12/24, Dec 24, or tap 📅');
           return;
         }
-        const qtyRaw = modalRoot.querySelector('#md-qty-input').value.replace(/[^0-9]/g, '');
-        const qtyVal = qtyRaw ? Number(qtyRaw) : null;
-
-        let fullnessVal = null;
-        if (selectedFullness === 'custom') {
-          const p = pctInput.value.replace(/[^0-9]/g, '');
-          if (p) fullnessVal = `${Math.min(100, Number(p))}%`;
-        } else if (selectedFullness) {
-          fullnessVal = selectedFullness;
+        if (replaceMode) {
+          const res = replaceMilkExpiration(state, floor.id, item.id, dateVal, new Date());
+          if (!res) {
+            showToast('Please enter a valid expiration date');
+            return;
+          }
+          touchFloorInProgress(state, floor.id, activeRun, new Date());
+          await commit();
+          close();
+          rerender();
+          showToastWithAction(
+            `Replaced ${item.name} • ${formatLocalDate(dateVal)}`,
+            'Undo',
+            async () => {
+              undoBatchAction(state, res.undoSnapshot);
+              await commit();
+              rerender();
+              showToast('Undone');
+            }
+          );
+          return;
         }
 
         const added = addLocationExpiration(
@@ -511,10 +456,9 @@ function openAddMilkDateModal({
           floor.id,
           item.id,
           dateVal,
-          qtyVal,
-          fullnessVal,
-          new Date(),
-          capturedPhotoDataUrl
+          null,
+          null,
+          new Date()
         );
         if (!added) {
           showToast('Please enter a valid expiration date');
@@ -523,7 +467,7 @@ function openAddMilkDateModal({
         touchFloorInProgress(state, floor.id, activeRun, new Date());
         await commit();
         close();
-        showToast(capturedPhotoDataUrl ? 'Expiration date & photo saved' : 'Expiration date saved');
+        showToast('Expiration date saved');
         rerender();
       });
     },
@@ -1154,137 +1098,11 @@ function openAlertPriorityModal({ state, target, commit, rerender }) {
   });
 }
 
-function buildStopSubtitle(loc, summary, runStatus, now) {
-  const parts = [];
-  if (runStatus === 'done') parts.push('Done');
-  else if (runStatus === 'in_progress') parts.push('In progress');
-  if (loc.needsCart === 'yes') parts.push('Cart');
-  if (summary.alertCount > 0) parts.push(`${summary.alertCount} ${summary.alertCount === 1 ? 'alert' : 'alerts'}`);
-  else if (summary.waitCount > 0) parts.push(`${summary.waitCount} wait`);
-  else if (summary.checkedCount > 0 && summary.totalCountable > 0) {
-    parts.push(`${summary.checkedCount}/${summary.totalCountable} checked`);
-  } else if (loc.lastCheckedAt) {
-    parts.push(formatLocalDateTime(loc.lastCheckedAt, now));
-  } else {
-    parts.push('Ready to check');
-  }
-  return parts.join(' • ');
-}
-
 /**
- * Screen 1: Home ("Today's route" — soft forest aesthetic, NO map, NO Quick Log box)
+ * Screen 1: Home (Alerts is now the main Home screen)
  */
-export function renderHomeScreen({
-  state,
-  now,
-  activeRun = getDefaultRunId(now),
-  setActiveRun = () => {},
-  navigate,
-}) {
-  const alerts = computeAlerts(state, now);
-  const categoryMap = buildCategoryMap(state.categories);
-  const activeFloors = state.locations.filter((loc) => loc.active);
-  const progress = getRouteProgressSummary(state, activeRun, now);
-  const resumeFloor = getRecommendedResumeFloor(state, activeRun, now);
-  const runMeta = getRunMeta(activeRun);
-  const after3Pm = isAfterWorkdayReset(now);
-
-  const eyebrowText = after3Pm
-    ? `After 3 PM • Prep for ${formatWorkdayHeading(now)}`
-    : formatTodayHeading(now);
-
-  let heroTitle = runMeta.label;
-  let ctaLabel = 'Start route';
-  if (resumeFloor) {
-    const resumeStatus = getFloorRunStatus(state, resumeFloor.id, activeRun, now);
-    if (progress.totalActive > 0 && progress.doneCount >= progress.totalActive) {
-      heroTitle = `${runMeta.shortLabel} complete`;
-      ctaLabel = `Review ${formatLocationTitle(resumeFloor)}`;
-    } else if (resumeStatus === 'in_progress') {
-      heroTitle = formatLocationTitle(resumeFloor);
-      ctaLabel = `Continue ${resumeFloor.name}`;
-    } else if (progress.doneCount === 0 && progress.inProgressCount === 0) {
-      heroTitle = runMeta.label;
-      ctaLabel = 'Start route';
-    } else {
-      heroTitle = `Next: ${formatLocationTitle(resumeFloor)}`;
-      ctaLabel = `Go to ${resumeFloor.name}`;
-    }
-  }
-
-  const stopsRowsHtml = activeFloors.length
-    ? activeFloors
-        .map((loc, idx) => {
-          const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now, activeRun);
-          const runStatus = getFloorRunStatus(state, loc.id, activeRun, now);
-          const stopNum = String(idx + 1).padStart(2, '0');
-          const sub = buildStopSubtitle(loc, summary, runStatus, now);
-          const dotColor = runStatus === 'done' && summary.color === 'gray' ? 'green' : summary.color;
-          return `
-            <button type="button" class="stop-row" data-open-floor="${escapeHtml(loc.id)}">
-              <span class="stop-num-box ${runStatus === 'done' ? 'is-done' : ''}">${escapeHtml(stopNum)}</span>
-              <span class="stop-row-body">
-                <span class="stop-row-title">${escapeHtml(formatLocationTitle(loc))}</span>
-                <span class="stop-row-sub">
-                  <span class="status-dot dot-${dotColor}" aria-hidden="true"></span>
-                  <span>${escapeHtml(sub)}</span>
-                </span>
-              </span>
-              <span class="stop-chevron" aria-hidden="true">${ICONS.chevron}</span>
-            </button>
-          `;
-        })
-        .join('')
-    : `<div class="empty-inline">No active floors yet. Turn on a floor in Settings.</div>`;
-
-  return {
-    title: 'Pantry Route',
-    subtitle: '',
-    html: `
-      <div class="home-heading-block">
-        <div class="eyebrow">${escapeHtml(eyebrowText)}</div>
-        <h2 class="page-display-title">Today&rsquo;s route</h2>
-      </div>
-
-      ${renderRunSwitcherHtml(activeRun)}
-
-      <section class="route-hero-card" data-testid="route-hero">
-        <div class="route-hero-head">
-          <span class="route-hero-icon" aria-hidden="true">${ICONS.building}</span>
-          <div style="min-width:0;flex:1">
-            <div class="route-hero-title">${escapeHtml(heroTitle)}</div>
-            <div class="route-hero-sub">${activeFloors.length} stops &bull; ${progress.doneCount} of ${progress.totalActive} complete${alerts.totalCount ? ` &bull; ${alerts.totalCount} ${alerts.totalCount === 1 ? 'alert' : 'alerts'}` : ''}</div>
-          </div>
-        </div>
-        ${
-          resumeFloor
-            ? `
-              <button type="button" class="hero-cta-btn" id="btn-home-start-route" data-open-floor="${escapeHtml(resumeFloor.id)}">
-                <span>${escapeHtml(ctaLabel)}</span>
-                <span aria-hidden="true">→</span>
-              </button>
-            `
-            : ''
-        }
-      </section>
-
-      <section class="stops-section">
-        <div class="stops-header">
-          <span class="stops-title">Stops</span>
-          <span class="stops-meta">${progress.doneCount} of ${progress.totalActive} complete</span>
-        </div>
-        <div class="stops-card">${stopsRowsHtml}</div>
-      </section>
-    `,
-    bind(root) {
-      root.querySelectorAll('[data-select-run]').forEach((btn) => {
-        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
-      });
-      root.querySelectorAll('[data-open-floor]').forEach((btn) => {
-        btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
-      });
-    },
-  };
+export function renderHomeScreen(ctx) {
+  return renderAlertsScreen(ctx);
 }
 
 /**
@@ -1323,10 +1141,6 @@ export function renderFloorsScreen({
             summary.waitCount > 0
               ? `<span class="pill pill-wait">${summary.waitCount} wait</span>`
               : '';
-          const fruitPill =
-            loc.hasFruitCheck && !isFruitCheckDone(state.cleaning[loc.id], now)
-              ? `<span class="pill pill-low">Fruit due</span>`
-              : '';
           const cartPill =
             loc.needsCart === 'yes'
               ? `<span class="pill pill-gray" title="Needs cart">${ICONS.cart} Cart</span>`
@@ -1354,8 +1168,8 @@ export function renderFloorsScreen({
                 </span>
                 ${subBits.length ? `<span class="stop-row-sub">${escapeHtml(subBits.join(' • '))}</span>` : ''}
                 ${
-                  donePill || alertPill || waitPill || fruitPill || cartPill
-                    ? `<span class="pill-row" style="margin-top:4px">${donePill}${alertPill}${waitPill}${fruitPill}${cartPill}</span>`
+                  donePill || alertPill || waitPill || cartPill
+                    ? `<span class="pill-row" style="margin-top:4px">${donePill}${alertPill}${waitPill}${cartPill}</span>`
                     : ''
                 }
               </span>
@@ -1420,6 +1234,7 @@ export function renderFloorsScreen({
 export function renderFloorDetailScreen({
   state,
   floorId,
+  openMilkItemId = null,
   now,
   activeRun = getDefaultRunId(now),
   setActiveRun = () => {},
@@ -1471,21 +1286,6 @@ export function renderFloorDetailScreen({
       <div class="banner banner-info" style="padding:11px 14px">
         <div class="small">${escapeHtml(floor.notes)}</div>
       </div>
-    `
-    : '';
-
-  const cleaningEntry = state.cleaning[floor.id];
-  const fruitDone = isFruitCheckDone(cleaningEntry, now);
-  const fruitCheckBannerHtml = floor.hasFruitCheck
-    ? `
-      <button type="button" class="fruit-row${fruitDone ? ' is-checked' : ''}" data-fruit-check="${escapeHtml(floor.id)}">
-        <span class="check-box" aria-hidden="true">${fruitDone ? '✓' : ''}</span>
-        <span style="min-width:0;flex:1;text-align:left">
-          <span style="display:block;font-weight:600;font-size:0.95rem">Weekly fruit check</span>
-          <span class="small muted">Last checked: ${escapeHtml(cleaningEntry?.lastFruitAt ? formatLocalDateTime(cleaningEntry.lastFruitAt, now) : 'Never')}</span>
-        </span>
-        <span class="pill ${fruitDone ? 'pill-green' : 'pill-low'}">${fruitDone ? 'Done' : 'This week'}</span>
-      </button>
     `
     : '';
 
@@ -1907,7 +1707,6 @@ export function renderFloorDetailScreen({
       ${after3BannerHtml}
       ${pinnedNoteHtml}
       ${filterBarHtml}
-      ${fruitCheckBannerHtml}
 
       ${milkGridSectionHtml}
       ${remindersSectionHtml}
@@ -1999,17 +1798,14 @@ export function renderFloorDetailScreen({
         });
       });
 
-      root.querySelectorAll('[data-fruit-check]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const nowClick = new Date();
-          toggleFruitCheck(state, btn.dataset.fruitCheck, nowClick);
-          touchFloorInProgress(state, floor.id, activeRun, nowClick);
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
+      if (openMilkItemId) {
+        const autoItem = itemMap.get(openMilkItemId);
+        if (autoItem) {
+          setTimeout(() => {
+            openMilkMenuModal({ state, floor, item: autoItem, activeRun, commit, rerender });
+          }, 0);
+        }
+      }
 
       root.querySelectorAll('[data-check-all-items]').forEach((btn) => {
         btn.addEventListener('click', async () => {
@@ -2231,12 +2027,31 @@ export function renderFloorDetailScreen({
 }
 
 /**
- * Screen 4: Alerts
- * Exact hierarchy: Expired -> Needed now -> Out of milk (plum) -> Expiring soon (incl. weekend)
- * -> Needed next run -> Low milk -> Can wait. Every actionable row has Priority control.
+ * Screen 1 (Home): Alerts
+ * Exact hierarchy: Expired -> Needed now -> Expiring soon (incl. weekend)
+ * -> Needed next run -> Out of milk (plum) -> Low milk -> Can wait.
+ * Tapping a milk alert opens that floor's milk menu directly; Replace opens the date swap modal right here.
  */
-export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
+export function renderAlertsScreen({
+  state,
+  now,
+  activeRun = getDefaultRunId(now),
+  navigate,
+  commit,
+  rerender,
+}) {
   const alerts = computeAlerts(state, now);
+  const after3Pm = isAfterWorkdayReset(now);
+  const eyebrowText = after3Pm
+    ? `After 3 PM • Prep for ${formatWorkdayHeading(now)}`
+    : formatTodayHeading(now);
+
+  const headingHtml = `
+    <div class="home-heading-block">
+      <div class="eyebrow">${escapeHtml(eyebrowText)}</div>
+      <h2 class="page-display-title">Alerts</h2>
+    </div>
+  `;
 
   if (
     alerts.totalCount === 0 &&
@@ -2245,9 +2060,10 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     alerts.snoozed.length === 0
   ) {
     return {
-      title: 'Alerts',
-      subtitle: 'Calculated fresh now',
+      title: 'Pantry Route',
+      subtitle: '',
       html: `
+        ${headingHtml}
         <div class="banner banner-green">
           <div class="banner-title">No alerts right now</div>
           <div class="small">All checked items, milk dates, and reminders look clear.</div>
@@ -2281,22 +2097,39 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
         ${items
           .map((item) => {
             const row = getRow(item);
+            const jumpAttr = row.milkItemId
+              ? `data-jump-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.milkItemId)}"`
+              : `data-jump-floor="${escapeHtml(row.locationId)}"`;
+            const hasActions = Boolean(row.replaceMilkId || row.priorityTargetId || row.photoTargetId);
             return `
               <div class="alert-card-row">
-                <button type="button" class="list-row-btn ${variantClass} ${stripeClass}" style="flex:1;min-width:0" data-jump-floor="${escapeHtml(row.locationId)}">
+                <button type="button" class="list-row-btn ${variantClass} ${stripeClass}" style="flex:1;min-width:0" ${jumpAttr}>
                   <div class="list-row-main">
                     <div class="list-row-title">${escapeHtml(row.title)}</div>
                     <div class="small">${escapeHtml(row.sub)}</div>
                   </div>
                 </button>
                 ${
-                  row.photoTargetId
-                    ? `<button type="button" class="btn btn-secondary btn-compact" data-view-alert-photo="${escapeHtml(row.photoTargetId)}">Photo</button>`
-                    : ''
-                }
-                ${
-                  row.priorityTargetId
-                    ? `<button type="button" class="btn btn-secondary btn-compact alert-prio-btn" data-change-priority="${escapeHtml(row.priorityTargetId)}">Priority</button>`
+                  hasActions
+                    ? `
+                      <div class="alert-row-actions">
+                        ${
+                          row.replaceMilkId
+                            ? `<button type="button" class="btn btn-primary btn-compact alert-action-btn" data-replace-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.replaceMilkId)}">Replace</button>`
+                            : ''
+                        }
+                        ${
+                          row.priorityTargetId
+                            ? `<button type="button" class="btn btn-secondary btn-compact alert-action-btn" data-change-priority="${escapeHtml(row.priorityTargetId)}">Priority</button>`
+                            : ''
+                        }
+                        ${
+                          row.photoTargetId
+                            ? `<button type="button" class="btn btn-secondary btn-compact alert-action-btn" data-view-alert-photo="${escapeHtml(row.photoTargetId)}">Photo</button>`
+                            : ''
+                        }
+                      </div>
+                    `
                     : ''
                 }
               </div>
@@ -2319,6 +2152,8 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
       });
       return {
         locationId: a.location.id,
+        milkItemId: a.item.id,
+        replaceMilkId: a.item.id,
         title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
         sub: `${a.milkStatus === 'out' ? 'Out of milk (0)' : `Low milk (${formatAmount(a.entry.activeCount, 'count')})`} • ${fallbackLabel}`,
         priorityTargetId: tid,
@@ -2362,6 +2197,8 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     'status-stripe-red',
     (a) => ({
       locationId: a.location.id,
+      milkItemId: a.source === 'shelf' ? a.item.id : '',
+      replaceMilkId: a.source === 'shelf' ? a.item.id : '',
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
       sub: [
         formatLocalDate(a.expiration.date),
@@ -2391,28 +2228,7 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     (a) => mapChecklistOrRemEntry(a, 'Needed now')
   );
 
-  // 3. Out of Milk — DISTINCT muted plum color
-  const outHtml = renderGroup(
-    'Out of Milk',
-    alerts.out,
-    'banner-plum',
-    'status-stripe-plum',
-    (a) => ({
-      locationId: a.location.id,
-      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-      sub: `Active: 0 / Target ${formatAmount(a.entry.activeTarget, 'count')} ${a.item.unit || ''}`.trim(),
-      priorityTargetId: regTarget({
-        kind: 'milk',
-        locationId: a.location.id,
-        itemId: a.item.id,
-        milkStatus: 'out',
-        currentPriority: a.entry.milkAlertPriority,
-        title: a.item.name,
-      }),
-    })
-  );
-
-  // 4. Expiring Soon (incl. weekend Sat/Sun milk on Fridays)
+  // 3. Expiring Soon (incl. weekend Sat/Sun milk on Fridays)
   const soonHtml = renderGroup(
     `Expiring Soon (${state.settings.expiringSoonDays}d + weekend)`,
     alerts.expiringSoon,
@@ -2420,6 +2236,8 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     'status-stripe-orange',
     (a) => ({
       locationId: a.location.id,
+      milkItemId: a.source === 'shelf' ? a.item.id : '',
+      replaceMilkId: a.source === 'shelf' ? a.item.id : '',
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
       sub: [
         formatLocalDate(a.expiration.date),
@@ -2439,7 +2257,7 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     })
   );
 
-  // 5. Needed Next Run
+  // 4. Needed Next Run (placed ON TOP of Out of Milk!)
   const nextEntries = [...(alerts.checklistNext || []), ...(alerts.remindersNext || [])];
   const neededNextHtml = renderGroup(
     'Needed Next Run',
@@ -2447,6 +2265,29 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     'banner-next',
     'status-stripe-orange',
     (a) => mapChecklistOrRemEntry(a, 'Needed next run')
+  );
+
+  // 5. Out of Milk — DISTINCT muted plum color
+  const outHtml = renderGroup(
+    'Out of Milk',
+    alerts.out,
+    'banner-plum',
+    'status-stripe-plum',
+    (a) => ({
+      locationId: a.location.id,
+      milkItemId: a.item.id,
+      replaceMilkId: a.item.id,
+      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+      sub: `Active: 0 / Target ${formatAmount(a.entry.activeTarget, 'count')} ${a.item.unit || ''}`.trim(),
+      priorityTargetId: regTarget({
+        kind: 'milk',
+        locationId: a.location.id,
+        itemId: a.item.id,
+        milkStatus: 'out',
+        currentPriority: a.entry.milkAlertPriority,
+        title: a.item.name,
+      }),
+    })
   );
 
   // 6. Low Milk (ochre/honey)
@@ -2457,6 +2298,8 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     'status-stripe-low',
     (a) => ({
       locationId: a.location.id,
+      milkItemId: a.item.id,
+      replaceMilkId: a.item.id,
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
       sub: `${formatAmount(a.entry.activeCount, 'count')} / Target ${formatAmount(a.entry.activeTarget, 'count')}`,
       priorityTargetId: regTarget({
@@ -2487,6 +2330,7 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     'status-stripe-orange',
     (a) => ({
       locationId: a.location.id,
+      milkItemId: a.item.tracksExpiration ? a.item.id : '',
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
       sub: `Floor reserve: ${formatAmount(a.entry.reserveCount, 'count')} / Target ${formatAmount(a.entry.reserveTarget, 'count')}`,
     })
@@ -2500,13 +2344,15 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
           .map(
             (a) => `
               <div class="alert-card-row">
-                <button type="button" class="list-row-btn status-stripe-gray" style="flex:1;min-width:0" data-jump-floor="${escapeHtml(a.location.id)}">
+                <button type="button" class="list-row-btn status-stripe-gray" style="flex:1;min-width:0" data-jump-milk="${escapeHtml(a.location.id)}::${escapeHtml(a.item.id)}">
                   <div class="list-row-main">
                     <div class="list-row-title">${escapeHtml(formatLocationTitle(a.location))} — ${escapeHtml(a.item.name)}</div>
                     <div class="small muted">${escapeHtml(formatAmount(a.entry.activeCount, a.item.trackMode))} • Skipped until next day</div>
                   </div>
                 </button>
-                <button type="button" class="btn btn-secondary btn-compact" data-unsnooze-alert="${escapeHtml(a.location.id)}::${escapeHtml(a.item.id)}">Show</button>
+                <div class="alert-row-actions">
+                  <button type="button" class="btn btn-secondary btn-compact alert-action-btn" data-unsnooze-alert="${escapeHtml(a.location.id)}::${escapeHtml(a.item.id)}">Show</button>
+                </div>
               </div>
             `
           )
@@ -2521,12 +2367,37 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
       : '';
 
   return {
-    title: 'Alerts',
+    title: 'Pantry Route',
     subtitle: `${alerts.totalCount} active${alerts.waitCount ? ` • ${alerts.waitCount} can wait` : ''}`,
-    html: `${activeEmptyHtml}${expiredHtml}${neededNowHtml}${outHtml}${soonHtml}${neededNextHtml}${lowHtml}${waitHtml}${reserveHtml}${snoozedHtml}`,
+    html: `${headingHtml}${activeEmptyHtml}${expiredHtml}${neededNowHtml}${soonHtml}${neededNextHtml}${outHtml}${lowHtml}${waitHtml}${reserveHtml}${snoozedHtml}`,
     bind(root) {
       root.querySelectorAll('[data-jump-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.jumpFloor}`));
+      });
+      root.querySelectorAll('[data-jump-milk]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const [locId, itemId] = btn.dataset.jumpMilk.split('::');
+          navigate(`floor:${locId}`, { openMilkItemId: itemId });
+        });
+      });
+      root.querySelectorAll('[data-replace-milk]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const [locId, itemId] = btn.dataset.replaceMilk.split('::');
+          const floor = state.locations.find((l) => l.id === locId);
+          const item = state.items.find((i) => i.id === itemId);
+          if (floor && item) {
+            openAddMilkDateModal({
+              state,
+              floor,
+              item,
+              now: new Date(),
+              activeRun,
+              replaceMode: true,
+              commit,
+              rerender,
+            });
+          }
+        });
       });
       root.querySelectorAll('[data-change-priority]').forEach((btn) => {
         btn.addEventListener('click', () => {

@@ -40,6 +40,7 @@ let lastRenderedWorkdayStr = getWorkdayDateString(new Date());
 let swRegistration = null;
 let quickDockFeedback = null; // { ok, text, logId?, locationId? }
 let quickDockDraft = '';
+let pendingOpenMilkItemId = null;
 
 function setActiveRun(runId) {
   if (runId !== 'morning' && runId !== 'finishing') return;
@@ -53,10 +54,11 @@ const runtimeStatus = {
   persisted: false,
 };
 
-function navigate(route) {
+function navigate(route, options = {}) {
   if (route !== currentRoute) {
     quickDockFeedback = null;
   }
+  pendingOpenMilkItemId = options.openMilkItemId || null;
   currentRoute = route;
   if (window.location.hash !== `#${route}`) {
     window.location.hash = route;
@@ -84,10 +86,9 @@ async function refreshSafetyCopy() {
 }
 
 function getTabForRoute(route) {
-  if (route === 'home') return 'home';
+  if (route === 'home' || route === 'alerts') return 'home';
   if (route === 'floors' || route.startsWith('floor:')) return 'floors';
   if (route === 'bring') return 'bring';
-  if (route === 'alerts') return 'alerts';
   if (
     route === 'more' ||
     route === 'contacts' ||
@@ -103,7 +104,7 @@ function renderHeader(screen) {
   const headerEl = document.getElementById('app-header');
   if (!headerEl) return;
 
-  const isTopBrand = currentRoute === 'home' && !screen.backTo;
+  const isTopBrand = (currentRoute === 'home' || currentRoute === 'alerts') && !screen.backTo;
   const brandBadgeHtml = isTopBrand
     ? `<span class="brand-badge" aria-hidden="true">${ICONS.route}</span>`
     : '';
@@ -287,10 +288,9 @@ function renderBottomNav(now) {
   const activeTab = getTabForRoute(currentRoute);
 
   const tabs = [
-    { id: 'home', label: 'Home', icon: ICONS.home, badge: 0, badgeKind: '' },
+    { id: 'home', label: 'Home', icon: ICONS.home, badge: alerts.totalCount, badgeKind: 'alert' },
     { id: 'floors', label: 'Floors', icon: ICONS.floors, badge: 0, badgeKind: '' },
     { id: 'bring', label: 'Bring', icon: ICONS.bring, badge: bring.remainingLines, badgeKind: 'accent' },
-    { id: 'alerts', label: 'Alerts', icon: ICONS.alerts, badge: alerts.totalCount, badgeKind: 'alert' },
     { id: 'more', label: 'More', icon: ICONS.more, badge: 0, badgeKind: '' },
   ];
 
@@ -350,23 +350,23 @@ function renderApp() {
     checkForUpdates,
   };
 
+  const openMilkItemId = pendingOpenMilkItemId;
+  pendingOpenMilkItemId = null;
+
   let screen;
-  if (currentRoute === 'home') {
-    screen = renderHomeScreen(context);
+  if (currentRoute === 'home' || currentRoute === 'alerts' || currentRoute === 'cleaning') {
+    currentRoute = 'home';
+    screen = renderAlertsScreen(context);
   } else if (currentRoute === 'floors') {
     screen = renderFloorsScreen(context);
   } else if (currentRoute.startsWith('floor:')) {
     screen = renderFloorDetailScreen({
       ...context,
       floorId: currentRoute.slice('floor:'.length),
+      openMilkItemId,
     });
   } else if (currentRoute === 'bring') {
     screen = renderBringScreen(context);
-  } else if (currentRoute === 'alerts') {
-    screen = renderAlertsScreen(context);
-  } else if (currentRoute === 'cleaning') {
-    currentRoute = 'home';
-    screen = renderHomeScreen(context);
   } else if (currentRoute === 'more') {
     screen = renderMoreScreen(context);
   } else if (currentRoute === 'contacts') {
