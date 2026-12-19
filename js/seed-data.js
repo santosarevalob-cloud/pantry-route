@@ -62,6 +62,50 @@ export const ESPRESSO_BEAN_ITEM_IDS = [
   'item-compass-emblem',
 ];
 
+export const SNACK_ITEM_IDS = [
+  'item-snack-beef-steak',
+  'item-snack-blue-almond',
+  'item-snack-belvita',
+  'item-snack-pistachios',
+  'item-snack-nutri-grain',
+  'item-snack-kind',
+  'item-snack-thats-it',
+  'item-snack-skinnypop',
+  'item-snack-hippeas',
+  'item-snack-rold-gold',
+];
+
+export const FLOOR_27_FRONT_DISABLED_ITEM_IDS = [
+  'item-plates',
+  'item-bowls',
+  'item-forks',
+  'item-knives',
+  'item-spoons',
+  'item-illy-regular',
+  'item-illy-decaf',
+  'item-la-colombe',
+  'item-compass-emblem',
+  'item-powdered-milk',
+  'item-french-vanilla',
+  'item-chocolate',
+  'item-seattles-best-decaf',
+  'item-co2-tank',
+  'item-flavia-packets',
+];
+
+export const FLOOR_27_BACK_DISABLED_ITEM_IDS = [
+  'item-co2-tank',
+  'item-nespresso-pods',
+  'item-flavia-packets',
+  'item-powdered-milk',
+  'item-french-vanilla',
+  'item-chocolate',
+  'item-seattles-best-decaf',
+  'item-illy-regular',
+  'item-illy-decaf',
+  'item-la-colombe',
+];
+
 export function createSeedMachineTypes() {
   return [
     {
@@ -109,6 +153,7 @@ export function createSeedCategories() {
     { id: 'cat-tableware', name: 'Tableware', requiresMachine: false, requiresEspresso: false },
     { id: 'cat-water', name: 'Water', requiresMachine: true, requiresEspresso: false },
     { id: 'cat-tea', name: 'Tea', requiresMachine: false, requiresEspresso: false },
+    { id: 'cat-snacks', name: 'Snacks', requiresMachine: false, requiresEspresso: false },
   ];
 }
 
@@ -565,6 +610,148 @@ export function createSeedItems() {
       defaultLowAt: 1,
       isExample: false,
     },
+
+    // Snacks (Finishing, checklist with product photos; enabled only on 2130 by default)
+    {
+      id: 'item-snack-beef-steak',
+      name: 'Beef Steak',
+      categoryId: 'cat-snacks',
+      unit: 'packs',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-blue-almond',
+      name: 'Blue Almond',
+      categoryId: 'cat-snacks',
+      unit: 'cans',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-belvita',
+      name: 'belVita',
+      categoryId: 'cat-snacks',
+      unit: 'packs',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-pistachios',
+      name: 'Pistachios',
+      categoryId: 'cat-snacks',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-nutri-grain',
+      name: 'Nutri-Grain',
+      categoryId: 'cat-snacks',
+      unit: 'bars',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-kind',
+      name: 'KIND Bar',
+      categoryId: 'cat-snacks',
+      unit: 'bars',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-thats-it',
+      name: "That's it. Bar",
+      categoryId: 'cat-snacks',
+      unit: 'bars',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-skinnypop',
+      name: 'SkinnyPop',
+      categoryId: 'cat-snacks',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-hippeas',
+      name: 'HIPPEAS',
+      categoryId: 'cat-snacks',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
+    {
+      id: 'item-snack-rold-gold',
+      name: 'Rold Gold',
+      categoryId: 'cat-snacks',
+      unit: 'bags',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 1,
+      defaultLowAt: 0,
+      isExample: false,
+    },
   ];
 }
 
@@ -664,6 +851,8 @@ export function getStarterFloorPresets(locId) {
       return {
         hasFruitCheck: true,
         cleanTimerMinutes: 30,
+        espressoPowderSchedule: 'daily',
+        disabledItemIds: [...FLOOR_27_FRONT_DISABLED_ITEM_IDS],
         machines: [
           createMachine({
             id: 'mach-27-1',
@@ -681,8 +870,19 @@ export function getStarterFloorPresets(locId) {
               },
             ],
           }),
+        ],
+        notes: '',
+        inventory: {},
+      };
+    case 'loc-27-back':
+      return {
+        hasFruitCheck: false,
+        cleanTimerMinutes: 0,
+        espressoPowderSchedule: 'last_run',
+        disabledItemIds: [...FLOOR_27_BACK_DISABLED_ITEM_IDS],
+        machines: [
           createMachine({
-            id: 'mach-27-2',
+            id: 'mach-27-back-1',
             name: 'Coffee machine',
             typeId: 'mt-lacimbali',
             confirmed: false,
@@ -907,7 +1107,8 @@ export function createLocation({
 
 export function createSeedLocations() {
   const starterFloors = [
-    { id: 'loc-27', name: '27', active: true },
+    { id: 'loc-27', name: '27 - Front', active: true },
+    { id: 'loc-27-back', name: '27 - Back', active: true },
     { id: 'loc-28', name: '28', active: true },
     { id: 'loc-25', name: '25', active: false, inactiveNote: 'Not open yet' },
     { id: 'loc-21-2100', name: '21 - Room 2100', active: true },
@@ -923,15 +1124,18 @@ export function createSeedLocations() {
 
   return starterFloors.map((floor) => {
     const preset = getStarterFloorPresets(floor.id);
-    const disabledItemIds = [];
-    if (floor.id !== 'loc-21-2130') disabledItemIds.push('item-skim-milk');
-    if (floor.id !== 'loc-21-2140') disabledItemIds.push('item-coconut-milk');
+    const disabledSet = new Set(preset.disabledItemIds || []);
+    if (floor.id !== 'loc-21-2130') {
+      disabledSet.add('item-skim-milk');
+      for (const snackId of SNACK_ITEM_IDS) disabledSet.add(snackId);
+    }
+    if (floor.id !== 'loc-21-2140') disabledSet.add('item-coconut-milk');
     return createLocation({
       ...floor,
       hasFruitCheck: Boolean(preset.hasFruitCheck || floor.id === 'loc-27' || floor.id === 'loc-28'),
       cleanTimerMinutes: preset.cleanTimerMinutes ?? (floor.id === 'loc-27' ? 30 : 0),
       espressoPowderSchedule: preset.espressoPowderSchedule || 'daily',
-      disabledItemIds,
+      disabledItemIds: Array.from(disabledSet),
       machines: preset.machines,
       notes: preset.notes,
       inventory: preset.inventory,

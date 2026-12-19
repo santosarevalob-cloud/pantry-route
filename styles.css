@@ -1909,6 +1909,94 @@ a {
   border-top: 1px solid var(--border);
 }
 
+.snack-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.snack-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 112px;
+  padding: 20px 6px 8px;
+  border-radius: 16px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+}
+
+.snack-tile:active {
+  transform: scale(0.97);
+}
+
+.snack-tile.is-now {
+  border-color: var(--red);
+  background: var(--red-bg);
+}
+
+.snack-tile.is-now .milk-tile-badge {
+  background: var(--red);
+  color: #fff;
+}
+
+.snack-tile.is-next {
+  border-color: var(--orange);
+  background: var(--orange-bg);
+}
+
+.snack-tile.is-next .milk-tile-badge {
+  background: var(--orange);
+  color: #fff;
+}
+
+.snack-tile.is-wait {
+  border-color: var(--blue);
+  background: var(--blue-bg);
+}
+
+.snack-tile.is-wait .milk-tile-badge {
+  background: var(--blue);
+  color: #fff;
+}
+
+.snack-tile.is-ok {
+  border-color: var(--green);
+  background: var(--green-bg);
+}
+
+.snack-tile.is-ok .milk-tile-badge {
+  background: var(--green);
+  color: #fff;
+}
+
+.snack-photo-img {
+  object-fit: contain;
+  display: block;
+}
+
+.snack-tile-name {
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snack-tile-fallback {
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
 @media (min-width: 540px) {
   .modal-root {
     align-items: center;

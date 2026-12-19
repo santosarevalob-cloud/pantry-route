@@ -1838,6 +1838,16 @@ const QUICK_ITEM_SYNONYMS = {
   'item-knives': ['knives', 'knife'],
   'item-spoons': ['spoons', 'spoon'],
   'item-co2-tank': ['co2 tank', 'co2', 'carbonation'],
+  'item-snack-beef-steak': ['beef steak', 'beef strip', 'jack links', 'jack link', 'steak strip'],
+  'item-snack-blue-almond': ['blue almond', 'blue almonds', 'blue diamond', 'blue diamond almonds'],
+  'item-snack-belvita': ['belvita', 'bel vita', 'breakfast biscuit'],
+  'item-snack-pistachios': ['pistachios', 'pistachio', 'pistachos', 'pistacho', 'wonderful pistachios'],
+  'item-snack-nutri-grain': ['nutri-grain', 'nutrigrain', 'nutri grain'],
+  'item-snack-kind': ['kind bar', 'kind bars', 'kind'],
+  'item-snack-thats-it': ["that's it bar", "thats it bar", "that's it", 'thats it'],
+  'item-snack-skinnypop': ['skinnypop', 'skinny pop', 'popcorn'],
+  'item-snack-hippeas': ['hippeas', 'hip peas', 'chickpea puffs'],
+  'item-snack-rold-gold': ['rold gold pretzel', 'rold gold pretzels', 'rold gold', 'pretzels', 'pretzel'],
 };
 
 function escapeRegExp(str) {
@@ -1898,7 +1908,7 @@ function findFloorInQuickText(locations, rawText, expDateHit = null) {
     return String(b.name || '').length - String(a.name || '').length;
   });
 
-  // 1. Direct full name match (e.g. "21 - Room 2100", "2140")
+  // 1. Direct full name match (e.g. "21 - Room 2100", "2140", "27 - Front", "27 - Back")
   for (const loc of sortedLocs) {
     const locNameLower = String(loc.name || '').toLowerCase().trim();
     if (!locNameLower) continue;
@@ -1911,11 +1921,34 @@ function findFloorInQuickText(locations, rawText, expDateHit = null) {
     }
   }
 
-  // Build floor-number lookup (active first)
+  // 1b. Split floor keywords like "27 front", "27th back", "front 27", "back 27"
+  const splitMatch =
+    /\b(?:(?:in|on|at|to|for|floor|fl)\s+)?(\d{1,3})(?:st|nd|rd|th)?\s*(?:-\s*)?(front|back)\b|\b(front|back)\s+(?:of\s+)?(?:floor\s+)?(\d{1,3})(?:st|nd|rd|th)?\b/i.exec(
+      cleanedForFloor
+    );
+  if (splitMatch) {
+    const num = splitMatch[1] || splitMatch[4];
+    const side = (splitMatch[2] || splitMatch[3]).toLowerCase();
+    const sideLoc = sortedLocs.find((loc) => {
+      const n = String(loc.name || '').toLowerCase();
+      return new RegExp(`\\b${escapeRegExp(num)}\\b`).test(n) && n.includes(side);
+    });
+    if (sideLoc) {
+      return { location: sideLoc, matchedText: splitMatch[0] };
+    }
+  }
+
+  // Build floor-number lookup (active first; handles "27 - Front" as fallback for bare "27")
   const numMap = new Map();
   for (const loc of sortedLocs) {
-    const m = /^(\d{1,4})$/.exec(String(loc.name || '').trim());
+    const nameStr = String(loc.name || '').trim();
+    const m = /^(\d{1,4})$/.exec(nameStr);
     if (m && !numMap.has(m[1])) numMap.set(m[1], loc);
+  }
+  for (const loc of sortedLocs) {
+    const nameStr = String(loc.name || '').trim().toLowerCase();
+    const mFront = /^(\d{1,4})\s*-\s*front$/.exec(nameStr);
+    if (mFront && !numMap.has(mFront[1])) numMap.set(mFront[1], loc);
   }
 
   // 2. Explicit preposition/floor prefix ("in 27", "to 16", "on 28th", "floor 19", "at 14")
@@ -1970,6 +2003,12 @@ const QUICK_DICTATION_REPLACEMENTS = [
   [/\bflavo(?:r|ur)\s+(?:packets|pods)\b/gi, 'flavia packets'],
   [/\bstir\s+sticks\b/gi, 'stirrers'],
   [/\bsee\s+oh?\s*2\b/gi, 'co2'],
+  [/\bpistachos?\b/gi, 'pistachios'],
+  [/\bskinny\s+pop\b/gi, 'skinnypop'],
+  [/\bnutri\s+grain\b/gi, 'nutri-grain'],
+  [/\bhip\s+peas\b/gi, 'hippeas'],
+  [/\bbel\s+vita\b/gi, 'belvita'],
+  [/\bthats\s+it\b/gi, "that's it"],
 ];
 
 const QUICK_FUZZY_STOPWORDS = new Set([

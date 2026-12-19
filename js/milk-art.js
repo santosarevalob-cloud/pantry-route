@@ -47,3 +47,42 @@ export function getMilkGraphicHtml(item, size = 68) {
     </svg>
   `;
 }
+
+const SNACK_PHOTO_MAP = {
+  'item-snack-beef-steak': 'beef-steak',
+  'item-snack-blue-almond': 'blue-almond',
+  'item-snack-belvita': 'belvita',
+  'item-snack-pistachios': 'pistachios',
+  'item-snack-nutri-grain': 'nutri-grain',
+  'item-snack-kind': 'kind',
+  'item-snack-thats-it': 'thats-it',
+  'item-snack-skinnypop': 'skinnypop',
+  'item-snack-hippeas': 'hippeas',
+  'item-snack-rold-gold': 'rold-gold',
+};
+
+export function getSnackPhotoKey(item) {
+  if (!item) return null;
+  if (SNACK_PHOTO_MAP[item.id]) return SNACK_PHOTO_MAP[item.id];
+  const name = String(item.name || '').toLowerCase();
+  if (name.includes('beef') && (name.includes('steak') || name.includes('strip'))) return 'beef-steak';
+  if (name.includes('blue') && name.includes('almond')) return 'blue-almond';
+  if (name.includes('belvita')) return 'belvita';
+  if (name.includes('pistach')) return 'pistachios';
+  if (name.includes('nutri') && name.includes('grain')) return 'nutri-grain';
+  if (name.includes('kind')) return 'kind';
+  if (name.includes('thats it') || name.includes("that's it")) return 'thats-it';
+  if (name.includes('skinnypop') || name.includes('skinny pop')) return 'skinnypop';
+  if (name.includes('hippeas')) return 'hippeas';
+  if (name.includes('rold gold') || name.includes('pretzel')) return 'rold-gold';
+  return null;
+}
+
+export function getSnackGraphicHtml(item, size = 64) {
+  const key = getSnackPhotoKey(item);
+  const title = escapeHtml(item?.name || 'Snack');
+  if (key) {
+    return `<img class="snack-photo-img" src="./icons/snacks/${key}.png" alt="${title}" style="width:${size}px;height:${size}px" decoding="async">`;
+  }
+  return '';
+}

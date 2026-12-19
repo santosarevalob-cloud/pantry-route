@@ -56,17 +56,18 @@ function localTime(year, month, day, hour = 10, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-test('v7 initial seed data sets route order, default 3-day window, Milk target 1/low 0.5, Fruit check on 27/28, Skim on 2130, Coconut on 2140, Espresso schedules, Always Bring on 13/14, and zero counts/dates', () => {
+test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, Milk target 1/low 0.5, Fruit check on 27 Front/28, Skim + 10 Snacks on 2130, Coconut on 2140, Espresso schedules, Always Bring on 13/14, and zero counts/dates', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 7);
+  assert.equal(data.dataVersion, 8);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
     data.locations.map((l) => l.name),
     [
-      '27',
+      '27 - Front',
+      '27 - Back',
       '28',
       '25',
       '21 - Room 2100',
@@ -96,7 +97,7 @@ test('v7 initial seed data sets route order, default 3-day window, Milk target 1
   const teaCat = data.categories.find((c) => c.name === 'Tea');
   assert.equal(data.items.filter((i) => i.categoryId === teaCat.id).length, 0);
 
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const f28 = data.locations.find((l) => l.name === '28');
   assert.equal(f27.hasFruitCheck, true);
   assert.equal(f28.hasFruitCheck, true);
@@ -135,7 +136,7 @@ test('v7 initial seed data sets route order, default 3-day window, Milk target 1
 test('Level tracking logic: Empty = OUT, 1/4 = LOW, 1/2 and Full = OK, null = uncounted', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const pods = data.items.find((i) => i.name === 'Nespresso Pods');
 
   assert.equal(pods.trackMode, 'level');
@@ -157,7 +158,7 @@ test('Level tracking logic: Empty = OUT, 1/4 = LOW, 1/2 and Full = OK, null = un
 test('Milk half steps step by 0.5 with target 1 and low <= 0.5', () => {
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const whole = data.items.find((i) => i.name === 'Whole');
 
   assert.equal(getLocationItemEntry(f27, whole).activeTarget, 1);
@@ -182,7 +183,7 @@ test('Active/Reserve bring math pulls from floor Reserve first, then Cart, and s
   const tue = localTime(2026, 12, 15); // Tuesday
   const fri = localTime(2026, 12, 18); // Friday
   const data = createInitialData(tue);
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const whole = data.items.find((i) => i.name === 'Whole');
 
   // Target 3 Active, 2 Reserve
@@ -241,7 +242,7 @@ test('Always Bring items appear under Finishing (12:00 PM) on Bring List every d
 test('generic Morning clean, Finishing clean, Weekly fruit check, and expiration fullness work cleanly', () => {
   const morning = localTime(2026, 12, 15, 8, 0);
   const data = createInitialData(morning);
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
 
   toggleMorningClean(data, f27.id, morning);
   assert.equal(isMorningCleanDone(data.cleaning[f27.id], localTime(2026, 12, 15, 14, 0)), true);
@@ -353,7 +354,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 7);
+  assert.equal(upgraded.dataVersion, 8);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -392,7 +393,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 7);
+  assert.equal(upgraded.dataVersion, 8);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -411,7 +412,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 7);
+  assert.equal(upgraded.dataVersion, 8);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -426,15 +427,18 @@ test('floor walk tracks Morning/Finishing runs separately and supports pausing F
   const t700 = localTime(2026, 12, 15, 7, 0);
   const data = createInitialData(t630);
   const f27 = data.locations.find((l) => l.id === 'loc-27');
+  const f27Back = data.locations.find((l) => l.id === 'loc-27-back');
   const f28 = data.locations.find((l) => l.id === 'loc-28');
 
-  // Start generic 30-min timer on Floor 27 and pause Floor 27
+  // Start generic 30-min timer on Floor 27 Front and pause
   const timer = startFloorCleanTimer(data, f27.id, 'morning', t630);
   assert.ok(timer);
   assert.equal(getFloorRunStatus(data, f27.id, 'morning', t645), 'in_progress');
   assert.equal(getFloorRunStatus(data, f27.id, 'finishing', t645), 'not_started');
 
-  // Recommended resume floor moves to Floor 28 while Floor 27 timer is running
+  // Recommended resume floor moves to Floor 27 - Back while 27 - Front timer is running
+  assert.equal(getRecommendedResumeFloor(data, 'morning', t645).id, f27Back.id);
+  setFloorRunStatus(data, f27Back.id, 'morning', 'done', t645);
   assert.equal(getRecommendedResumeFloor(data, 'morning', t645).id, f28.id);
 
   // At 7:00 AM timer is ready, so Floor 27 bubbles back to top!
@@ -612,7 +616,7 @@ test('supply checklist color hierarchy (Red > Orange > Blue > Gray > Green), dai
 test('Quick Log parses natural offline commands (milk, supplies, cleaning, fruit, reminders) and supports full Undo', () => {
   const now = localTime(2026, 12, 15, 9, 0);
   const data = createInitialData(now);
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const f16 = data.locations.find((l) => l.name === '16');
   const f28 = data.locations.find((l) => l.name === '28');
 
@@ -654,7 +658,7 @@ test('Quick Log parses natural milk fullness and expiration dates (including Jan
   const now = localTime(2026, 12, 16, 7, 45);
   const data = createInitialData(now);
   const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const f16 = data.locations.find((l) => l.name === '16');
 
   // Exact user phrasing: Soy milk half full expiring January 12 2027 on floor 2140
@@ -694,7 +698,7 @@ test('Quick Log parses natural milk fullness and expiration dates (including Jan
 test('Quick Log v2 handles multi-item sentences, dictation typos, tossing expired milk dates, open-floor mode, and large-qty confirmation', () => {
   const now = localTime(2026, 12, 16, 7, 50);
   const data = createInitialData(now);
-  const f27 = data.locations.find((l) => l.name === '27');
+  const f27 = data.locations.find((l) => l.name === '27 - Front');
   const f16 = data.locations.find((l) => l.name === '16');
   const f28 = data.locations.find((l) => l.name === '28');
   const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
@@ -774,7 +778,7 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   setLocationItemCount(v6, f27v6.id, 'item-whole-milk', 0.5, tueMorning);
 
   const data = migrateData(v6);
-  assert.equal(data.dataVersion, 7);
+  assert.equal(data.dataVersion, 8);
 
   const catMap = buildCategoryMap(data.categories);
   const skim = data.items.find((i) => i.id === 'item-skim-milk');
@@ -870,4 +874,69 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   const floorCo2 = applyQuickLogCommand(data, 'floor 14 needs co2 tank now', tueMorning);
   assert.equal(floorCo2.ok, true);
   assert.equal(f14.inventory['item-co2-tank'].checkStatus, 'now');
+});
+
+test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Back cleanly', () => {
+  const now = localTime(2026, 12, 19, 10, 0);
+  const v7 = createInitialData(now);
+  v7.dataVersion = 7;
+  v7.categories = v7.categories.filter((c) => c.id !== 'cat-snacks');
+  v7.items = v7.items.filter((i) => !i.id.startsWith('item-snack-'));
+  v7.locations = v7.locations.filter((l) => l.id !== 'loc-27-back');
+  const old27 = v7.locations.find((l) => l.id === 'loc-27');
+  old27.name = '27';
+  old27.disabledItemIds = ['item-skim-milk', 'item-coconut-milk'];
+  setLocationItemCount(v7, 'loc-27', 'item-whole-milk', 0.5, now);
+
+  const data = migrateData(v7);
+  assert.equal(data.dataVersion, 8);
+  const catMap = buildCategoryMap(data.categories);
+
+  const front = data.locations.find((l) => l.id === 'loc-27');
+  const back = data.locations.find((l) => l.id === 'loc-27-back');
+  const f2130 = data.locations.find((l) => l.id === 'loc-21-2130');
+
+  assert.equal(front.name, '27 - Front');
+  assert.equal(back.name, '27 - Back');
+  assert.equal(front.inventory['item-whole-milk'].activeCount, 0.5);
+  assert.equal(front.hasFruitCheck, true);
+  assert.equal(front.cleanTimerMinutes, 30);
+
+  // Front: has pods/cups/sugar/milk, NO tableware/espresso/powders/CO2
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-nespresso-pods'), catMap), true);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-cups'), catMap), true);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-forks'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-plates'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-compass-emblem'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-co2-tank'), catMap), false);
+
+  // Back: ONLY Compass Emblem espresso, tableware ON, NO CO2/pods/Flavia/powders
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-compass-emblem'), catMap), true);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-illy-regular'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-nespresso-pods'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-flavia-packets'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-french-vanilla'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-co2-tank'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-forks'), catMap), true);
+
+  // Snacks: all 10 ON on 2130, OFF on Front/Back
+  const snacks = data.items.filter((i) => i.categoryId === 'cat-snacks');
+  assert.equal(snacks.length, 10);
+  for (const s of snacks) {
+    assert.equal(isItemEnabledOnLocation(f2130, s, catMap), true);
+    assert.equal(isItemEnabledOnLocation(front, s, catMap), false);
+    assert.equal(isItemEnabledOnLocation(back, s, catMap), false);
+  }
+
+  // Quick Log: "27 back", "27 front", "pistachos", "blue almond"
+  assert.equal(applyQuickLogCommand(data, '27 back needs compass', now).ok, true);
+  assert.equal(back.inventory['item-compass-emblem'].checkStatus, 'next');
+
+  assert.equal(applyQuickLogCommand(data, '27 front needs nespresso now', now).ok, true);
+  assert.equal(front.inventory['item-nespresso-pods'].checkStatus, 'now');
+
+  assert.equal(applyQuickLogCommand(data, '2130 needs pistachos and blue almond', now).ok, true);
+  assert.equal(f2130.inventory['item-snack-pistachios'].checkStatus, 'next');
+  assert.equal(f2130.inventory['item-snack-blue-almond'].checkStatus, 'next');
+  assert.equal(f2130.inventory['item-almond-milk']?.checkStatus ?? null, null);
 });

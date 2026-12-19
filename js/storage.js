@@ -6,7 +6,10 @@ import {
   DEFAULT_LEVEL_TARGET,
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
+  FLOOR_27_BACK_DISABLED_ITEM_IDS,
+  FLOOR_27_FRONT_DISABLED_ITEM_IDS,
   NIO_SUPPLY_ITEM_IDS,
+  SNACK_ITEM_IDS,
   createInitialData,
   createLocation,
   createMachine,
@@ -494,7 +497,98 @@ function upgradeFromV6ToV7(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v7.
+ * Upgrades v7 data to v8:
+ * - Adds Snacks category and 10 snack items (enabled ONLY on 21 - Room 2130 by default).
+ * - Splits Floor 27 into "27 - Front" (keeps loc-27 data, fruit check, 30m timer, pods/cups/sugar/milk)
+ *   and "27 - Back" (loc-27-back, Compass Emblem espresso only, no CO2/pods/Flavia/powders).
+ */
+function upgradeFromV7ToV8(input) {
+  const seedCats = createSeedCategories();
+  const seedItems = createSeedItems();
+
+  if (!Array.isArray(input.categories)) input.categories = [];
+  if (!input.categories.some((c) => c.id === 'cat-snacks')) {
+    const snacksCat = seedCats.find((c) => c.id === 'cat-snacks');
+    if (snacksCat) input.categories.push({ ...snacksCat });
+  }
+
+  if (!Array.isArray(input.items)) input.items = [];
+  const presentItemIds = new Set(input.items.map((it) => it.id));
+  for (const snackId of SNACK_ITEM_IDS) {
+    if (presentItemIds.has(snackId)) continue;
+    const def = seedItems.find((it) => it.id === snackId);
+    if (def) {
+      input.items.push({ ...def });
+      presentItemIds.add(snackId);
+    }
+  }
+
+  if (!Array.isArray(input.locations)) input.locations = [];
+  const f27Idx = input.locations.findIndex((l) => l.id === 'loc-27');
+  const hasBack = input.locations.some((l) => l.id === 'loc-27-back');
+
+  if (f27Idx >= 0) {
+    const f27Front = input.locations[f27Idx];
+    const trimmedName = String(f27Front.name || '').trim();
+    if (trimmedName === '27' || /^floor\s*27$/i.test(trimmedName)) {
+      f27Front.name = '27 - Front';
+    }
+    if (!Array.isArray(f27Front.disabledItemIds)) f27Front.disabledItemIds = [];
+    if (!Array.isArray(f27Front.enabledItemIds)) f27Front.enabledItemIds = [];
+
+    if (!hasBack) {
+      // Split old combined Floor 27: Front keeps Nespresso/pods/cups/sugar/fruits/milk
+      for (const id of FLOOR_27_FRONT_DISABLED_ITEM_IDS) {
+        f27Front.enabledItemIds = f27Front.enabledItemIds.filter((x) => x !== id);
+        if (!f27Front.disabledItemIds.includes(id)) f27Front.disabledItemIds.push(id);
+      }
+      if (Array.isArray(f27Front.machines) && f27Front.machines.length > 1) {
+        f27Front.machines = f27Front.machines.filter((m) => m.id !== 'mach-27-2');
+      }
+
+      const backPreset = getStarterFloorPresets('loc-27-back');
+      const backDisabled = Array.from(
+        new Set([
+          ...FLOOR_27_BACK_DISABLED_ITEM_IDS,
+          'item-skim-milk',
+          'item-coconut-milk',
+          ...SNACK_ITEM_IDS,
+        ])
+      );
+      const f27Back = createLocation({
+        id: 'loc-27-back',
+        name: '27 - Back',
+        active: f27Front.active !== undefined ? Boolean(f27Front.active) : true,
+        needsCart: f27Front.needsCart || 'unsure',
+        hasFruitCheck: false,
+        cleanTimerMinutes: 0,
+        espressoPowderSchedule: backPreset.espressoPowderSchedule || 'last_run',
+        disabledItemIds: backDisabled,
+        machines: backPreset.machines,
+        notes: backPreset.notes,
+        inventory: backPreset.inventory,
+      });
+      input.locations.splice(f27Idx + 1, 0, f27Back);
+    }
+  }
+
+  for (const loc of input.locations) {
+    if (!Array.isArray(loc.disabledItemIds)) loc.disabledItemIds = [];
+    if (!Array.isArray(loc.enabledItemIds)) loc.enabledItemIds = [];
+    if (loc.id !== 'loc-21-2130') {
+      for (const snackId of SNACK_ITEM_IDS) {
+        if (!loc.enabledItemIds.includes(snackId) && !loc.disabledItemIds.includes(snackId)) {
+          loc.disabledItemIds.push(snackId);
+        }
+      }
+    }
+  }
+
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v8.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -521,6 +615,9 @@ export function migrateData(raw) {
   }
   if (version < 7) {
     input = upgradeFromV6ToV7(input);
+  }
+  if (version < 8) {
+    input = upgradeFromV7ToV8(input);
   }
 
   const base = createInitialData();

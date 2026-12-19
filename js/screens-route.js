@@ -71,7 +71,7 @@ import {
   undoQuickLogEntry,
   unsnoozeLowAlert,
 } from './logic.js';
-import { getMilkGraphicHtml } from './milk-art.js';
+import { getMilkGraphicHtml, getSnackGraphicHtml, getSnackPhotoKey } from './milk-art.js';
 import {
   FULLNESS_OPTIONS,
   LEVEL_STEPS,
@@ -1725,12 +1725,62 @@ export function renderFloorDetailScreen({
       if (visibleCatItems.length === 0) continue;
 
       const sortedItems = getSortedChecklistItems(floor, visibleCatItems, now);
-      regularSections.push(`
-        <section class="card-stack">
-          <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
-          <div class="clean-list-card">${renderSupplyRowsHtml(sortedItems, false)}</div>
-        </section>
-      `);
+      const isSnackCat =
+        cat.id === 'cat-snacks' ||
+        (sortedItems.length > 0 && sortedItems.some((it) => Boolean(getSnackPhotoKey(it))));
+
+      if (isSnackCat) {
+        regularSections.push(`
+          <section class="card-stack" data-testid="snacks-grid-section">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px">
+              <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} — Tap Picture</h3>
+              <span class="small muted">${sortedItems.length}</span>
+            </div>
+            <div class="snack-grid">
+              ${sortedItems
+                .map((item) => {
+                  const { cStatus } = enabledById.get(item.id);
+                  const tileCls =
+                    cStatus === 'now'
+                      ? 'is-now'
+                      : cStatus === 'next'
+                      ? 'is-next'
+                      : cStatus === 'wait'
+                      ? 'is-wait'
+                      : cStatus === 'ok'
+                      ? 'is-ok'
+                      : '';
+                  const badgeText =
+                    cStatus === 'now'
+                      ? 'NOW'
+                      : cStatus === 'next'
+                      ? 'Next'
+                      : cStatus === 'wait'
+                      ? 'Wait'
+                      : cStatus === 'ok'
+                      ? '✓'
+                      : '—';
+                  const graphic = getSnackGraphicHtml(item, 68);
+                  return `
+                    <button type="button" class="snack-tile ${tileCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
+                      <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
+                      ${graphic || `<span class="snack-tile-fallback">${escapeHtml(item.name)}</span>`}
+                      <span class="snack-tile-name">${escapeHtml(item.name)}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </section>
+        `);
+      } else {
+        regularSections.push(`
+          <section class="card-stack">
+            <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
+            <div class="clean-list-card">${renderSupplyRowsHtml(sortedItems, false)}</div>
+          </section>
+        `);
+      }
     }
 
     let flaggedEspressoHtml = '';

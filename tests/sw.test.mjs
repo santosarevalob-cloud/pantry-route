@@ -133,10 +133,10 @@ test('sw.js caches all app files on install, serves them offline, and cleans old
   await swV1.dispatchLifecycle('activate');
 
   const cacheNamesAfterV1 = await cachesMock.keys();
-  assert.deepEqual(cacheNamesAfterV1, ['pantry-route-cache-v2.5.1']);
+  assert.deepEqual(cacheNamesAfterV1, ['pantry-route-cache-v2.6.0']);
 
-  const cachedUrls = Array.from(cachesMock._store.get('pantry-route-cache-v2.5.1').keys());
-  assert.equal(cachedUrls.length, 26);
+  const cachedUrls = Array.from(cachesMock._store.get('pantry-route-cache-v2.6.0').keys());
+  assert.equal(cachedUrls.length, 36);
 
   // 2. Turn network completely OFF and request root, JS module, CSS, icon, milk photos, and deep navigation
   networkOnline = false;
@@ -164,6 +164,12 @@ test('sw.js caches all app files on install, serves them offline, and cleans old
   const cocoPhotoRes = await swV1.dispatchFetch('https://example.github.io/pantry-route/icons/milks/coconut.png');
   assert.equal(cocoPhotoRes.status, 200);
 
+  const snackPhotoRes = await swV1.dispatchFetch('https://example.github.io/pantry-route/icons/snacks/beef-steak.png');
+  assert.equal(snackPhotoRes.status, 200);
+
+  const roldGoldRes = await swV1.dispatchFetch('https://example.github.io/pantry-route/icons/snacks/rold-gold.png');
+  assert.equal(roldGoldRes.status, 200);
+
   // Deep subpath navigation falls back to cached index.html while offline
   const deepNavRes = await swV1.dispatchFetch('https://example.github.io/pantry-route/unknown-route', {
     mode: 'navigate',
@@ -171,13 +177,13 @@ test('sw.js caches all app files on install, serves them offline, and cleans old
   assert.equal(deepNavRes.status, 200);
   assert.ok((await deepNavRes.text()).includes('Pantry Route'));
 
-  // 3. Publish an update (v2.5.1 -> v2.5.2) online: new cache replaces old cache cleanly
+  // 3. Publish an update (v2.6.0 -> v2.6.1) online: new cache replaces old cache cleanly
   networkOnline = true;
-  const swCodeV2 = swCode.replace("const APP_VERSION = '2.5.1';", "const APP_VERSION = '2.5.2';");
+  const swCodeV2 = swCode.replace("const APP_VERSION = '2.6.0';", "const APP_VERSION = '2.6.1';");
   const swV2 = await loadServiceWorkerInstance(swCodeV2, { cachesMock, fetchImpl });
   await swV2.dispatchLifecycle('install');
   await swV2.dispatchLifecycle('activate');
 
-  assert.deepEqual(await cachesMock.keys(), ['pantry-route-cache-v2.5.2']);
-  assert.equal(cachesMock._store.get('pantry-route-cache-v2.5.2').size, 26);
+  assert.deepEqual(await cachesMock.keys(), ['pantry-route-cache-v2.6.1']);
+  assert.equal(cachesMock._store.get('pantry-route-cache-v2.6.1').size, 36);
 });

@@ -12,6 +12,7 @@ import {
   DEFAULT_LEVEL_TARGET,
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
+  SNACK_ITEM_IDS,
   createLocation,
 } from './seed-data.js';
 import {
@@ -639,7 +640,7 @@ export function renderManageFloorsScreen({ state, navigate, commit, rerender }) 
               active,
               inactiveNote: active ? '' : 'Not open yet',
               needsCart,
-              disabledItemIds: ['item-skim-milk', 'item-coconut-milk'],
+              disabledItemIds: ['item-skim-milk', 'item-coconut-milk', ...SNACK_ITEM_IDS],
             })
           );
           await commit();
