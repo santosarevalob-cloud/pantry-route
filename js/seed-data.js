@@ -850,7 +850,7 @@ export function getStarterFloorPresets(locId) {
     case 'loc-27':
       return {
         hasFruitCheck: true,
-        cleanTimerMinutes: 30,
+        cleanTimerMinutes: 0,
         espressoPowderSchedule: 'daily',
         disabledItemIds: [...FLOOR_27_FRONT_DISABLED_ITEM_IDS],
         machines: [
@@ -1133,7 +1133,7 @@ export function createSeedLocations() {
     return createLocation({
       ...floor,
       hasFruitCheck: Boolean(preset.hasFruitCheck || floor.id === 'loc-27' || floor.id === 'loc-28'),
-      cleanTimerMinutes: preset.cleanTimerMinutes ?? (floor.id === 'loc-27' ? 30 : 0),
+      cleanTimerMinutes: 0,
       espressoPowderSchedule: preset.espressoPowderSchedule || 'daily',
       disabledItemIds: Array.from(disabledSet),
       machines: preset.machines,

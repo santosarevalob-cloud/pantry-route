@@ -7,20 +7,15 @@ import {
   getDefaultRunId,
   getLocalDateString,
   isAfterWorkdayReset,
-  isFinishingCleanDone,
   isFruitCheckDone,
-  isMorningCleanDone,
-  isWeeklyCleanDone,
   parseFlexibleDateInput,
-  shouldShowWeeklyClean,
 } from './dates.js';
 import {
   addFloorReminder,
   addLocationExpiration,
-  applyQuickLogCommand,
   buildCategoryMap,
   buildItemMap,
-  checkAllWeeklyEspressoSupplies,
+  checkAllCategoryItems,
   computeAlerts,
   computeBringList,
   deleteFloorReminder,
@@ -31,7 +26,6 @@ import {
   formatLocationTitle,
   getFloorEspressoPowderSchedule,
   getFloorFinishCheck,
-  getFloorRunningTimers,
   getFloorRunStatus,
   getItemStockStatus,
   getLocationItemEntry,
@@ -48,6 +42,7 @@ import {
   isEspressoOrPowderItem,
   isItemAlertSnoozed,
   isItemEnabledOnLocation,
+  markAllRemindersDone,
   markBringLineDelivered,
   markLocationChecked,
   setFloorReminderPriority,
@@ -55,29 +50,21 @@ import {
   setLocationItemConfig,
   setLocationItemCount,
   setLocationReserveCount,
+  setMilkAlertPriority,
   setSupplyPriority,
   snoozeLowAlertUntilNextDay,
-  startFloorCleanTimer,
   stepLocationItemCount,
   stepLocationReserveCount,
-  toggleFinishingClean,
   toggleFloorReminderDone,
   toggleFruitCheck,
-  toggleMorningClean,
   toggleSupplyChecked,
-  toggleWeeklyClean,
   touchFloorInProgress,
+  undoBatchAction,
   undoBringLineDelivered,
-  undoQuickLogEntry,
   unsnoozeLowAlert,
 } from './logic.js';
 import { getMilkGraphicHtml, getSnackGraphicHtml, getSnackPhotoKey } from './milk-art.js';
-import {
-  FULLNESS_OPTIONS,
-  LEVEL_STEPS,
-  RUN_TYPES,
-  URGENCY_LEVELS,
-} from './seed-data.js';
+import { FULLNESS_OPTIONS, RUN_TYPES, URGENCY_LEVELS } from './seed-data.js';
 import {
   confirmAction,
   escapeHtml,
@@ -87,15 +74,47 @@ import {
   showToastWithAction,
 } from './ui-helpers.js';
 
+const floorFilterById = new Map();
+const expandedEspressoFloorIds = new Set();
+const bringFilterState = {
+  includeOut: false,
+  includeLow: false,
+  includeWait: false,
+  includeAlways: false,
+  includeReserve: false,
+};
+
+function getRunMeta(runId) {
+  return RUN_TYPES.find((r) => r.id === runId) || RUN_TYPES[0];
+}
+
+function renderRunSwitcherHtml(activeRun = 'morning') {
+  return `
+    <div class="run-switcher" role="tablist" aria-label="Daily run">
+      ${RUN_TYPES.map(
+        (run) => `
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${activeRun === run.id ? 'true' : 'false'}"
+            class="run-pill${activeRun === run.id ? ' is-active' : ''}"
+            data-select-run="${escapeHtml(run.id)}"
+          >${escapeHtml(run.label)}</button>
+        `
+      ).join('')}
+    </div>
+  `;
+}
+
 function statusBadgeHtml(status, entry, item) {
   if (status === 'always_bring') {
-    return `<span class="pill pill-info">Always bring (${formatAmount(entry.alwaysBringQty, 'count')})</span>`;
+    return `<span class="pill pill-wait">Always (${formatAmount(entry.alwaysBringQty, 'count')})</span>`;
   }
   if (status === 'out') {
-    return `<span class="pill pill-red">OUT</span>`;
+    return `<span class="pill pill-plum">OUT</span>`;
   }
   if (status === 'low') {
-    return `<span class="pill pill-orange">LOW</span>`;
+    return `<span class="pill pill-low">LOW</span>`;
   }
   if (status === 'ok') {
     const isFull =
@@ -108,110 +127,79 @@ function statusBadgeHtml(status, entry, item) {
 }
 
 function reserveBadgeHtml(resStatus) {
-  if (resStatus === 'empty') return `<span class="pill pill-orange">Reserve Empty</span>`;
-  if (resStatus === 'low') return `<span class="pill pill-orange">Reserve Low</span>`;
-  if (resStatus === 'ok') return `<span class="pill pill-green">Reserve Fine</span>`;
+  if (resStatus === 'empty') return `<span class="pill pill-next">Reserve empty</span>`;
+  if (resStatus === 'low') return `<span class="pill pill-next">Reserve low</span>`;
+  if (resStatus === 'ok') return `<span class="pill pill-green">Reserve fine</span>`;
   return `<span class="pill pill-gray">Reserve uncounted</span>`;
 }
 
-function renderLevelGridHtml({ item, currentVal, isReserve = false }) {
-  return `
-    <div class="level-grid">
-      ${LEVEL_STEPS.map((step) => {
-        const isSelected = currentVal !== null && Math.abs(currentVal - step.value) < 0.001;
-        let selClass = '';
-        if (isSelected) {
-          if (step.value === 0) selClass = isReserve ? 'is-selected-orange' : 'is-selected-red';
-          else if (step.value <= 0.25) selClass = 'is-selected-orange';
-          else selClass = 'is-selected-green';
-        }
-        const attr = isReserve
-          ? `data-reserve-level="${step.value}"`
-          : `data-active-level="${step.value}"`;
-        return `
-          <button type="button" class="level-btn ${selClass}" ${attr} data-item-id="${escapeHtml(item.id)}">
-            ${escapeHtml(step.label)}
-          </button>
-        `;
-      }).join('')}
-    </div>
-  `;
-}
-
-const floorFilterById = new Map();
-const expandedEspressoFloorIds = new Set();
-let lastQuickLogFeedback = null;
-
-async function submitQuickLogWithConfirm({
-  state,
-  rawText,
-  defaultLocationId = null,
-  commit,
-  rerender,
-  onSuccess = null,
-  onError = null,
-}) {
-  const tryApply = async (forceLargeQty) => {
-    const result = applyQuickLogCommand(state, rawText, new Date(), {
-      defaultLocationId,
-      forceLargeQty,
-    });
-    if (result.needsConfirm) {
-      const confirmed = await confirmAction({
-        title: 'Double-check number',
-        message: `${result.confirmMessage} Tap Yes if correct, or Cancel to fix it.`,
-        confirmLabel: 'Yes, save it',
-        cancelLabel: 'Edit Note',
-        dangerous: false,
-      });
-      if (!confirmed) return { handled: false };
-      return tryApply(true);
-    }
-    return { handled: true, result };
-  };
-
-  const { handled, result } = await tryApply(false);
-  if (!handled) return;
-
-  if (result.ok) {
-    lastQuickLogFeedback = null;
-    await commit();
-    if (onSuccess) onSuccess(result);
-    else {
-      showToastWithAction(result.message, 'Undo', async () => {
-        if (undoQuickLogEntry(state, result.entry.id)) {
-          await commit();
-          rerender();
-          showToast('Undone');
-        }
-      });
-    }
-    rerender();
-  } else if (onError) {
-    onError(result.message);
-  } else {
-    showToast(result.message);
-  }
-}
-
 function supplyStatusBadgeHtml(status, entry, isWeekly = false) {
-  if (status === 'now') return `<span class="pill pill-red">Needed now</span>`;
-  if (status === 'next') return `<span class="pill pill-orange">Next run</span>`;
-  if (status === 'wait') return `<span class="pill pill-blue">Can wait</span>`;
+  if (status === 'now') return `<span class="pill pill-now">Needed now</span>`;
+  if (status === 'next') return `<span class="pill pill-next">Next run</span>`;
+  if (status === 'wait') return `<span class="pill pill-wait">Can wait</span>`;
   if (status === 'ok') {
-    return `<span class="pill pill-green">${isWeekly ? 'Checked this week ✓' : 'Checked ✓'}</span>`;
+    return `<span class="pill pill-green">${isWeekly ? 'This week ✓' : 'Checked ✓'}</span>`;
   }
   if (status === 'always_bring') {
-    return `<span class="pill pill-blue">Every day (${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))})</span>`;
+    return `<span class="pill pill-wait">Every day (${escapeHtml(formatAmount(entry.alwaysBringQty, 'count'))})</span>`;
   }
   return `<span class="pill pill-gray">To check</span>`;
 }
 
 function reminderPriorityBadgeHtml(rem) {
   if (rem.done) return `<span class="pill pill-green">Done ✓</span>`;
-  if (rem.priority === 'now') return `<span class="pill pill-red">Needed now</span>`;
-  if (rem.priority === 'wait') return `<span class="pill pill-blue">Can wait</span>`;
-  return `<span class="pill pill-orange">Next run</span>`;
+  if (rem.priority === 'now') return `<span class="pill pill-now">Needed now</span>`;
+  if (rem.priority === 'wait') return `<span class="pill pill-wait">Can wait</span>`;
+  return `<span class="pill pill-next">Next run</span>`;
+}
+
+function openPhotoPreviewModal(title, photoDataUrl, subtitle = '') {
+  if (!photoDataUrl) return;
+  openModal({
+    title,
+    bodyHtml: `
+      <div class="card-stack">
+        ${subtitle ? `<div class="small muted">${escapeHtml(subtitle)}</div>` : ''}
+        <img src="${escapeHtml(photoDataUrl)}" alt="Saved expiration date photo" class="photo-viewer-img">
+        <button type="button" class="btn btn-primary btn-block" id="photo-viewer-close">Done</button>
+      </div>
+    `,
+    onMount(modalRoot, close) {
+      modalRoot.querySelector('#photo-viewer-close').addEventListener('click', close);
+    },
+  });
+}
+
+function compressImageFileToDataUrl(file, maxWidth = 640, quality = 0.65) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read photo'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Could not decode photo'));
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        try {
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(String(reader.result || ''));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function openAddReminderModal({ state, floor, commit, rerender }) {
@@ -221,7 +209,7 @@ function openAddReminderModal({ state, floor, commit, rerender }) {
     <form id="add-rem-form" class="card-stack">
       <div class="field">
         <label class="field-label" for="rem-text">What is needed or reminder?</label>
-        <input id="rem-text" type="text" class="input" required placeholder="e.g. Check banana basket or Wipe counter">
+        <input id="rem-text" type="text" class="input" required placeholder="e.g. Check fruit basket or wipe counter">
       </div>
       <div class="field">
         <div class="field-label">Priority level</div>
@@ -274,7 +262,7 @@ function openReminderMenuModal({ state, floor, reminder, commit, rerender }) {
     title: reminder.text,
     bodyHtml: `
       <div class="card-stack">
-        <div class="small muted">Choose urgency for ${escapeHtml(formatLocationTitle(floor))}</div>
+        <div class="small muted">Choose priority for ${escapeHtml(formatLocationTitle(floor))}</div>
         <div class="priority-choice-stack">
           ${URGENCY_LEVELS.map(
             (u) => `
@@ -295,7 +283,7 @@ function openReminderMenuModal({ state, floor, reminder, commit, rerender }) {
     onMount(modalRoot, close) {
       modalRoot.querySelectorAll('[data-pick-rem-prio]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          setFloorReminderPriority(state, floor.id, reminder.id, btn.dataset.pickRemPrio);
+          setFloorReminderPriority(state, floor.id, reminder.id, btn.dataset.pickRemPrio, new Date());
           reminder.done = false;
           reminder.doneAt = null;
           await commit();
@@ -327,36 +315,6 @@ function openReminderMenuModal({ state, floor, reminder, commit, rerender }) {
   });
 }
 
-function getRunMeta(runId) {
-  return RUN_TYPES.find((r) => r.id === runId) || RUN_TYPES[0];
-}
-
-function renderRunSwitcherHtml(activeRun = 'morning') {
-  return `
-    <div class="run-switcher" role="tablist" aria-label="Daily run">
-      ${RUN_TYPES.map(
-        (run) => `
-          <button
-            type="button"
-            role="tab"
-            aria-selected="${activeRun === run.id ? 'true' : 'false'}"
-            class="run-pill${activeRun === run.id ? ' is-active' : ''}"
-            data-select-run="${escapeHtml(run.id)}"
-          >${escapeHtml(run.label)}</button>
-        `
-      ).join('')}
-    </div>
-  `;
-}
-
-function renderTimerBadgeHtml(timer, includeFloorName = '') {
-  const prefix = includeFloorName ? `${includeFloorName}: ` : '';
-  if (timer.isReady) {
-    return `<span class="timer-pill is-ready">${escapeHtml(prefix)}Timer ready — tap Done</span>`;
-  }
-  return `<span class="timer-pill">${escapeHtml(prefix)}${timer.remainingMinutes}m left (ready ${escapeHtml(timer.readyTimeLabel)})</span>`;
-}
-
 function openAddMilkDateModal({
   state,
   floor,
@@ -372,6 +330,7 @@ function openAddMilkDateModal({
   };
 
   let selectedFullness = '';
+  let capturedPhotoDataUrl = null;
 
   openModal({
     title: `${item.name} — Add Date`,
@@ -388,6 +347,20 @@ function openAddMilkDateModal({
         </div>
 
         <div class="field">
+          <div class="field-label">Snap date photo (optional)</div>
+          <div class="small muted">Saves a quick snapshot next to the date while you type it.</div>
+          <div id="md-photo-preview-wrap" hidden>
+            <img id="md-photo-preview" alt="Date photo preview" class="date-photo-preview">
+            <button type="button" class="btn btn-secondary btn-compact" id="md-photo-remove">Remove Photo</button>
+          </div>
+          <label class="btn btn-secondary btn-block photo-snap-btn" for="md-photo-input">
+            ${ICONS.camera}
+            <span id="md-photo-label">Snap Date Photo</span>
+            <input id="md-photo-input" type="file" accept="image/*" capture="environment" class="sr-only-input">
+          </label>
+        </div>
+
+        <div class="field">
           <label class="field-label" for="md-date-input">Expiration date</label>
           <div class="date-input-combo">
             <input
@@ -396,7 +369,7 @@ function openAddMilkDateModal({
               class="input"
               required
               value="${escapeHtml(getLocalDateString(now))}"
-              placeholder="12/24, 12-24-26, Dec 24, or 2026-12-24"
+              placeholder="12/24, Dec 24, or 2026-12-24"
             >
             <label class="btn btn-secondary btn-compact date-calendar-btn" for="md-date-picker" title="Open calendar">
               <span aria-hidden="true">📅</span>
@@ -435,6 +408,33 @@ function openAddMilkDateModal({
       const datePreview = modalRoot.querySelector('#md-date-preview');
       const pctWrap = modalRoot.querySelector('#md-pct-wrap');
       const pctInput = modalRoot.querySelector('#md-pct-input');
+      const photoInput = modalRoot.querySelector('#md-photo-input');
+      const photoPreviewWrap = modalRoot.querySelector('#md-photo-preview-wrap');
+      const photoPreviewImg = modalRoot.querySelector('#md-photo-preview');
+      const photoLabel = modalRoot.querySelector('#md-photo-label');
+      const photoRemoveBtn = modalRoot.querySelector('#md-photo-remove');
+
+      photoInput.addEventListener('change', async () => {
+        const file = photoInput.files?.[0];
+        if (!file) return;
+        try {
+          capturedPhotoDataUrl = await compressImageFileToDataUrl(file, 640, 0.65);
+          photoPreviewImg.src = capturedPhotoDataUrl;
+          photoPreviewWrap.hidden = false;
+          photoLabel.textContent = 'Retake Date Photo';
+          dateInput.focus();
+        } catch {
+          showToast('Could not read that photo');
+        }
+      });
+
+      photoRemoveBtn.addEventListener('click', () => {
+        capturedPhotoDataUrl = null;
+        photoInput.value = '';
+        photoPreviewImg.removeAttribute('src');
+        photoPreviewWrap.hidden = true;
+        photoLabel.textContent = 'Snap Date Photo';
+      });
 
       const refreshDatePreview = () => {
         const iso = parseFlexibleDateInput(dateInput.value, new Date());
@@ -513,7 +513,8 @@ function openAddMilkDateModal({
           dateVal,
           qtyVal,
           fullnessVal,
-          new Date()
+          new Date(),
+          capturedPhotoDataUrl
         );
         if (!added) {
           showToast('Please enter a valid expiration date');
@@ -522,7 +523,7 @@ function openAddMilkDateModal({
         touchFloorInProgress(state, floor.id, activeRun, new Date());
         await commit();
         close();
-        showToast('Expiration date saved');
+        showToast(capturedPhotoDataUrl ? 'Expiration date & photo saved' : 'Expiration date saved');
         rerender();
       });
     },
@@ -570,7 +571,7 @@ function openItemOptionsModal({ state, floor, item, commit, rerender }) {
         <label class="switch-row" style="padding-top:6px;border-top:1px solid var(--border)">
           <div>
             <div class="field-label">Always bring every day</div>
-            <div class="small muted">Skip counting and put on Bring List automatically.</div>
+            <div class="small muted">Skip counting and keep in Always bring list.</div>
           </div>
           <input id="opt-always-bring" type="checkbox" class="switch-input" ${entry.alwaysBring ? 'checked' : ''}>
         </label>
@@ -652,9 +653,6 @@ function openItemOptionsModal({ state, floor, item, commit, rerender }) {
   });
 }
 
-/**
- * Clean tap-to-open Milk Menu (replaces bulky stacked cards on floor screens).
- */
 function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) {
   const expiringSoonDays = state.settings.expiringSoonDays;
 
@@ -686,6 +684,11 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
                   <div style="font-weight:700;font-size:0.93rem">${escapeHtml(mainText)}</div>
                   <div class="small muted">${escapeHtml(expStatus ? expStatus.label : '')}</div>
                 </div>
+                ${
+                  exp.photoDataUrl
+                    ? `<button type="button" class="btn btn-secondary btn-compact" data-mm-view-photo="${escapeHtml(exp.id)}">Photo</button>`
+                    : ''
+                }
                 <button type="button" class="date-del-x" data-mm-del-exp="${escapeHtml(exp.id)}" aria-label="Delete ${escapeHtml(item.name)} date">×</button>
               </div>
             `;
@@ -693,13 +696,27 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           .join('')
       : `<div class="small muted">No expiration dates saved yet.</div>`;
 
+    const priorityChipsHtml =
+      status === 'out' || status === 'low'
+        ? `
+          <div class="field">
+            <div class="field-label">Alert priority</div>
+            <div class="pick-row">
+              <button type="button" class="pick-pill${entry.milkAlertPriority === 'now' ? ' is-active' : ''}" data-mm-prio="now">Needed now</button>
+              <button type="button" class="pick-pill${entry.milkAlertPriority === 'next' ? ' is-active' : ''}" data-mm-prio="next">Next run</button>
+              <button type="button" class="pick-pill${entry.milkAlertPriority === 'wait' ? ' is-active' : ''}" data-mm-prio="wait">Can wait</button>
+              ${entry.milkAlertPriority ? `<button type="button" class="pick-pill" data-mm-prio="">Default</button>` : ''}
+            </div>
+          </div>
+        `
+        : '';
+
     const snoozeSectionHtml =
-      status === 'low'
+      status === 'low' && !entry.milkAlertPriority
         ? isSnoozed
           ? `
             <div class="banner banner-info" style="padding:10px 12px">
               <div class="small" style="font-weight:700">Alert skipped until next day</div>
-              <div class="small muted">You will be alerted again tomorrow if still low.</div>
               <button type="button" class="btn btn-secondary btn-compact" id="mm-unskip-alert">Bring Back Alert</button>
             </div>
           `
@@ -731,14 +748,14 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
         <div style="display:flex;align-items:center;gap:12px">
           ${getMilkGraphicHtml(item, 52)}
           <div style="flex:1;min-width:0">
-            <div style="font-weight:800;font-size:1.1rem">${escapeHtml(item.name)}</div>
+            <div style="font-weight:700;font-size:1.08rem">${escapeHtml(item.name)}</div>
             <div class="small muted">${escapeHtml(item.unit || 'jugs')} • Target ${escapeHtml(formatAmount(entry.activeTarget, 'count'))}</div>
           </div>
           ${statusBadgeHtml(status, entry, item)}
         </div>
 
         <div class="card card-stack" style="padding:12px">
-          <div class="small" style="font-weight:700">How many are here now?</div>
+          <div class="small" style="font-weight:600">How many are here now?</div>
           <div class="counter-controls">
             <button type="button" class="step-btn" id="mm-minus" aria-label="Decrease ${escapeHtml(item.name)}">−</button>
             <input type="text" inputmode="decimal" class="count-input" id="mm-input" value="${escapeHtml(displayVal)}" placeholder="—" aria-label="Active count for ${escapeHtml(item.name)}">
@@ -750,19 +767,20 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           </div>
         </div>
 
+        ${priorityChipsHtml}
         ${snoozeSectionHtml}
         ${reserveQuickHtml}
 
         <div class="milk-dates-strip">
           <div class="milk-dates-head">
-            <span class="small" style="font-weight:700">Expiration Dates</span>
+            <span class="small" style="font-weight:600">Expiration Dates</span>
             <button type="button" class="date-add-btn" id="mm-add-date">+ Add date</button>
           </div>
           ${expRowsHtml}
         </div>
 
         <div class="btn-row" style="padding-top:4px">
-          <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="mm-more-opts">Options & Reserve ›</button>
+          <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="mm-more-opts">Options &amp; Reserve ›</button>
           <button type="button" class="btn btn-primary btn-compact" style="flex:1" id="mm-done">Done</button>
         </div>
       </div>
@@ -792,8 +810,39 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           await refreshAll();
         });
         modalRoot.querySelector('#mm-out').addEventListener('click', async () => {
+          const prevSlot = { ...getLocationItemEntry(floor, item) };
+          const prevLastCheckedAt = floor.lastCheckedAt;
+          const removedExps = floor.expirations
+            .filter((e) => e.itemId === item.id)
+            .map((e) => ({ ...e }));
+
           setLocationItemCount(state, floor.id, item.id, 0, new Date());
-          await refreshAll();
+          touchFloorInProgress(state, floor.id, activeRun, new Date());
+          await commit();
+          rerender();
+          modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+          bindBody();
+
+          const msg = removedExps.length
+            ? `Marked OUT — cleared ${removedExps.length} old ${removedExps.length === 1 ? 'date' : 'dates'}`
+            : 'Marked OUT (0)';
+          showToastWithAction(msg, 'Undo', async () => {
+            undoBatchAction(state, {
+              kind: 'inventory',
+              locationId: floor.id,
+              itemId: item.id,
+              prevSlot,
+              prevLastCheckedAt,
+              removedExpirations: removedExps,
+            });
+            await commit();
+            rerender();
+            if (document.body.contains(modalRoot)) {
+              modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+              bindBody();
+            }
+            showToast('Undone');
+          });
         });
         modalRoot.querySelector('#mm-full').addEventListener('click', async () => {
           fillItemToTarget(state, floor.id, item.id, new Date());
@@ -810,6 +859,14 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           const nextVal = cleaned === '' ? null : Number(cleaned);
           setLocationItemCount(state, floor.id, item.id, nextVal, new Date());
           await refreshAll();
+        });
+
+        modalRoot.querySelectorAll('[data-mm-prio]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const p = btn.dataset.mmPrio || null;
+            setMilkAlertPriority(state, floor.id, item.id, p, new Date());
+            await refreshAll(p ? `Priority: ${getUrgencyMeta(p).label}` : 'Priority reset');
+          });
         });
 
         const skipBtn = modalRoot.querySelector('#mm-skip-alert');
@@ -869,6 +926,19 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           });
         });
 
+        modalRoot.querySelectorAll('[data-mm-view-photo]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const exp = floor.expirations.find((x) => x.id === btn.dataset.mmViewPhoto);
+            if (exp?.photoDataUrl) {
+              openPhotoPreviewModal(
+                `${item.name} Date Photo`,
+                exp.photoDataUrl,
+                `${formatLocationTitle(floor)} • ${formatLocalDate(exp.date)}`
+              );
+            }
+          });
+        });
+
         modalRoot.querySelectorAll('[data-mm-del-exp]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const expId = btn.dataset.mmDelExp;
@@ -900,15 +970,12 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
   });
 }
 
-/**
- * Fast Priority Checklist Modal for non-milk coffee & pantry supplies.
- */
 function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }) {
   const sched = getSupplyEffectiveSchedule(floor, item);
   const isWeekly = sched === 'weekly';
   const scheduleNote =
     isWeekly
-      ? 'Big containers • Checked weekly (resets Sunday 3 PM)'
+      ? 'Big containers • Checked weekly (week ends Fri 3 PM)'
       : sched === 'last_run'
       ? 'Usually checked on Last run (12:00 PM)'
       : '';
@@ -944,7 +1011,7 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
         <label class="switch-row" style="padding-top:6px;border-top:1px solid var(--border)">
           <div>
             <div class="field-label">Always bring every day</div>
-            <div class="small muted">Put on Bring List daily even without flagging.</div>
+            <div class="small muted">Keep in the Always bring filter on Bring List.</div>
           </div>
           <input type="checkbox" class="switch-input" id="sm-always-bring" ${entry.alwaysBring ? 'checked' : ''}>
         </label>
@@ -977,7 +1044,7 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
       modalRoot.querySelector('#sm-always-bring').addEventListener('change', async (e) => {
         setLocationItemConfig(state, floor.id, item.id, { alwaysBring: Boolean(e.target.checked) });
         await commit();
-        showToast(e.target.checked ? 'Added to daily Always Bring' : 'Always Bring turned off');
+        showToast(e.target.checked ? 'Added to Always bring' : 'Always bring turned off');
         rerender();
       });
 
@@ -1003,8 +1070,109 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
   });
 }
 
+function openAlertPriorityModal({ state, target, commit, rerender }) {
+  const loc = state.locations.find((l) => l.id === target.locationId);
+  if (!loc) return;
+
+  const isLowMilk = target.kind === 'milk' && target.milkStatus === 'low';
+  const currentPrio = target.currentPriority || '';
+
+  openModal({
+    title: `${target.title}`,
+    bodyHtml: `
+      <div class="card-stack">
+        <div class="small muted">${escapeHtml(formatLocationTitle(loc))} • Change when this shows</div>
+        <div class="priority-choice-stack">
+          ${URGENCY_LEVELS.map(
+            (u) => `
+              <button type="button" class="priority-choice-btn tone-${u.tone}" data-alert-prio="${u.id}">
+                <span>${escapeHtml(u.label)}</span>
+                <span>${currentPrio === u.id ? '✓' : ''}</span>
+              </button>
+            `
+          ).join('')}
+          ${
+            isLowMilk
+              ? `
+                <button type="button" class="priority-choice-btn tone-muted" id="alert-skip-1d">
+                  <span>Skip until tomorrow</span>
+                  <span></span>
+                </button>
+              `
+              : ''
+          }
+          <button type="button" class="priority-choice-btn tone-green" id="alert-mark-resolved">
+            <span>${target.kind === 'milk' ? 'Mark Full ✓' : 'Mark Done / Stocked ✓'}</span>
+            <span></span>
+          </button>
+        </div>
+      </div>
+    `,
+    onMount(modalRoot, close) {
+      modalRoot.querySelectorAll('[data-alert-prio]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const prio = btn.dataset.alertPrio;
+          const nowClick = new Date();
+          if (target.kind === 'supply') {
+            setSupplyPriority(state, target.locationId, target.itemId, prio, nowClick);
+          } else if (target.kind === 'reminder') {
+            setFloorReminderPriority(state, target.locationId, target.reminderId, prio, nowClick);
+          } else if (target.kind === 'milk') {
+            setMilkAlertPriority(state, target.locationId, target.itemId, prio, nowClick);
+          }
+          await commit();
+          close();
+          showToast(`Moved to ${getUrgencyMeta(prio).label}`);
+          rerender();
+        });
+      });
+
+      modalRoot.querySelector('#alert-skip-1d')?.addEventListener('click', async () => {
+        setMilkAlertPriority(state, target.locationId, target.itemId, null, new Date());
+        snoozeLowAlertUntilNextDay(state, target.locationId, target.itemId, new Date());
+        await commit();
+        close();
+        showToast('Skipped alert until tomorrow');
+        rerender();
+      });
+
+      modalRoot.querySelector('#alert-mark-resolved').addEventListener('click', async () => {
+        const nowClick = new Date();
+        if (target.kind === 'supply') {
+          setSupplyPriority(state, target.locationId, target.itemId, 'ok', nowClick);
+        } else if (target.kind === 'reminder') {
+          toggleFloorReminderDone(state, target.locationId, target.reminderId, nowClick);
+        } else if (target.kind === 'milk') {
+          fillItemToTarget(state, target.locationId, target.itemId, nowClick);
+        }
+        await commit();
+        close();
+        showToast('Resolved ✓');
+        rerender();
+      });
+    },
+  });
+}
+
+function buildStopSubtitle(loc, summary, runStatus, now) {
+  const parts = [];
+  if (runStatus === 'done') parts.push('Done');
+  else if (runStatus === 'in_progress') parts.push('In progress');
+  if (loc.needsCart === 'yes') parts.push('Cart');
+  if (summary.alertCount > 0) parts.push(`${summary.alertCount} ${summary.alertCount === 1 ? 'alert' : 'alerts'}`);
+  else if (summary.waitCount > 0) parts.push(`${summary.waitCount} wait`);
+  else if (summary.checkedCount > 0 && summary.totalCountable > 0) {
+    parts.push(`${summary.checkedCount}/${summary.totalCountable} checked`);
+  } else if (loc.lastCheckedAt) {
+    parts.push(formatLocalDateTime(loc.lastCheckedAt, now));
+  } else {
+    parts.push('Ready to check');
+  }
+  return parts.join(' • ');
+}
+
 /**
- * Screen 1: Home (Walk Focus + Offline Quick Log Chat Box; Backup alert moved to Settings)
+ * Screen 1: Home ("Today's route" — soft forest aesthetic, NO map, NO Quick Log box)
  */
 export function renderHomeScreen({
   state,
@@ -1012,182 +1180,101 @@ export function renderHomeScreen({
   activeRun = getDefaultRunId(now),
   setActiveRun = () => {},
   navigate,
-  commit,
-  rerender,
 }) {
   const alerts = computeAlerts(state, now);
+  const categoryMap = buildCategoryMap(state.categories);
   const activeFloors = state.locations.filter((loc) => loc.active);
   const progress = getRouteProgressSummary(state, activeRun, now);
   const resumeFloor = getRecommendedResumeFloor(state, activeRun, now);
   const runMeta = getRunMeta(activeRun);
   const after3Pm = isAfterWorkdayReset(now);
 
-  const activeTimerBadges = [];
-  for (const loc of activeFloors) {
-    for (const timer of getFloorRunningTimers(loc, now, state)) {
-      activeTimerBadges.push({ loc, timer });
-    }
-  }
-  const readyTimer = activeTimerBadges.find((x) => x.timer.isReady) || null;
-  const runningTimer = activeTimerBadges[0] || null;
+  const eyebrowText = after3Pm
+    ? `After 3 PM • Prep for ${formatWorkdayHeading(now)}`
+    : formatTodayHeading(now);
 
-  const progressPct =
-    progress.totalActive > 0
-      ? Math.round((progress.doneCount / progress.totalActive) * 100)
-      : 0;
-
-  let walkHeadline = 'All floors active';
-  let walkCtaLabel = 'Open Floors';
+  let heroTitle = runMeta.label;
+  let ctaLabel = 'Start route';
   if (resumeFloor) {
     const resumeStatus = getFloorRunStatus(state, resumeFloor.id, activeRun, now);
-    const hasReadyOnResume = getFloorRunningTimers(resumeFloor, now, state).some((t) => t.isReady);
     if (progress.totalActive > 0 && progress.doneCount >= progress.totalActive) {
-      walkHeadline = `${runMeta.shortLabel} walk complete!`;
-      walkCtaLabel = `Review ${formatLocationTitle(resumeFloor)}`;
-    } else if (hasReadyOnResume) {
-      walkHeadline = `${formatLocationTitle(resumeFloor)} timer finished`;
-      walkCtaLabel = `Return to ${formatLocationTitle(resumeFloor)} →`;
+      heroTitle = `${runMeta.shortLabel} complete`;
+      ctaLabel = `Review ${formatLocationTitle(resumeFloor)}`;
     } else if (resumeStatus === 'in_progress') {
-      walkHeadline = `${formatLocationTitle(resumeFloor)} in progress`;
-      walkCtaLabel = `Continue ${formatLocationTitle(resumeFloor)} →`;
-    } else if (after3Pm) {
-      walkHeadline = `Start with ${formatLocationTitle(resumeFloor)}`;
-      walkCtaLabel = `Prep Tomorrow: ${formatLocationTitle(resumeFloor)} →`;
+      heroTitle = formatLocationTitle(resumeFloor);
+      ctaLabel = `Continue ${resumeFloor.name}`;
     } else if (progress.doneCount === 0 && progress.inProgressCount === 0) {
-      walkHeadline = `First stop: ${formatLocationTitle(resumeFloor)}`;
-      walkCtaLabel = `Start Walk: ${formatLocationTitle(resumeFloor)} →`;
+      heroTitle = runMeta.label;
+      ctaLabel = 'Start route';
     } else {
-      walkHeadline = `Next: ${formatLocationTitle(resumeFloor)}`;
-      walkCtaLabel = `Next Floor: ${formatLocationTitle(resumeFloor)} →`;
+      heroTitle = `Next: ${formatLocationTitle(resumeFloor)}`;
+      ctaLabel = `Go to ${resumeFloor.name}`;
     }
   }
 
-  const after3BannerHtml = after3Pm
-    ? `<div class="workday-banner" data-testid="after3-banner">After 3:00 PM • Ready for ${escapeHtml(formatWorkdayHeading(now))}</div>`
-    : '';
-
-  const timerAlertHtml = readyTimer
-    ? `
-      <button type="button" class="banner banner-green" style="text-align:left" data-open-floor="${escapeHtml(readyTimer.loc.id)}">
-        <div class="banner-title">${escapeHtml(formatLocationTitle(readyTimer.loc))}: ${escapeHtml(readyTimer.timer.name)} ready!</div>
-        <div class="small">Tap to go back and finish.</div>
-      </button>
-    `
-    : runningTimer
-    ? `
-      <button type="button" class="banner banner-info" style="text-align:left" data-open-floor="${escapeHtml(runningTimer.loc.id)}">
-        <div class="banner-title">${escapeHtml(formatLocationTitle(runningTimer.loc))} cleaning • ${runningTimer.timer.remainingMinutes} min left</div>
-        <div class="small">Ready at ${escapeHtml(runningTimer.timer.readyTimeLabel)}.</div>
-      </button>
-    `
-    : '';
-
-  const hasRedAlerts =
-    alerts.expired.length > 0 ||
-    alerts.out.length > 0 ||
-    (alerts.checklistNow || []).length > 0 ||
-    (alerts.remindersNow || []).length > 0;
-
-  let alertCardClass = 'banner banner-green';
-  let alertHeadline = 'All clear — no alerts';
-  if (alerts.totalCount > 0) {
-    alertHeadline = `${alerts.totalCount} ${alerts.totalCount === 1 ? 'alert' : 'alerts'} to check`;
-    alertCardClass = hasRedAlerts ? 'banner banner-red' : 'banner banner-orange';
-  } else if (alerts.waitCount > 0) {
-    alertHeadline = `${alerts.waitCount} low-priority "Can wait" ${alerts.waitCount === 1 ? 'note' : 'notes'}`;
-    alertCardClass = 'banner banner-info';
-  }
-
-  const quickHistory = (state.quickLog || []).slice(0, 3);
-  const errBannerHtml = lastQuickLogFeedback
-    ? `<div class="quick-log-msg is-err"><div class="small">${escapeHtml(lastQuickLogFeedback)}</div></div>`
-    : '';
-  const historyHtml = quickHistory.length
-    ? `
-      <div class="quick-log-feed" data-testid="quick-log-feed">
-        ${quickHistory
-          .map(
-            (q) => `
-              <div class="quick-log-msg ${q.undone ? 'is-undone' : 'is-ok'}">
-                <div class="quick-log-you">You: "${escapeHtml(q.text)}"</div>
-                <div class="quick-log-reply">${escapeHtml(q.undone ? `Undone — ${q.reply}` : q.reply)}</div>
-                <div class="quick-log-actions">
-                  ${q.locationId ? `<button type="button" class="btn btn-secondary btn-compact" data-open-floor="${escapeHtml(q.locationId)}">Open Floor ›</button>` : ''}
-                  ${!q.undone ? `<button type="button" class="btn btn-secondary btn-compact" data-undo-qlog="${escapeHtml(q.id)}">Undo</button>` : ''}
-                </div>
-              </div>
-            `
-          )
-          .join('')}
-      </div>
-    `
-    : `
-      <div class="quick-log-examples">
-        <button type="button" class="quick-example-chip" data-qlog-example="replaced whole milk in 27">Try: "replaced whole milk in 27"</button>
-        <button type="button" class="quick-example-chip" data-qlog-example="coconut 12/24 in 2140">Try: "coconut 12/24 in 2140"</button>
-      </div>
-    `;
+  const stopsRowsHtml = activeFloors.length
+    ? activeFloors
+        .map((loc, idx) => {
+          const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now, activeRun);
+          const runStatus = getFloorRunStatus(state, loc.id, activeRun, now);
+          const stopNum = String(idx + 1).padStart(2, '0');
+          const sub = buildStopSubtitle(loc, summary, runStatus, now);
+          const dotColor = runStatus === 'done' && summary.color === 'gray' ? 'green' : summary.color;
+          return `
+            <button type="button" class="stop-row" data-open-floor="${escapeHtml(loc.id)}">
+              <span class="stop-num-box ${runStatus === 'done' ? 'is-done' : ''}">${escapeHtml(stopNum)}</span>
+              <span class="stop-row-body">
+                <span class="stop-row-title">${escapeHtml(formatLocationTitle(loc))}</span>
+                <span class="stop-row-sub">
+                  <span class="status-dot dot-${dotColor}" aria-hidden="true"></span>
+                  <span>${escapeHtml(sub)}</span>
+                </span>
+              </span>
+              <span class="stop-chevron" aria-hidden="true">${ICONS.chevron}</span>
+            </button>
+          `;
+        })
+        .join('')
+    : `<div class="empty-inline">No active floors yet. Turn on a floor in Settings.</div>`;
 
   return {
     title: 'Pantry Route',
     subtitle: '',
     html: `
-      <div class="home-date">${escapeHtml(formatTodayHeading(now))}</div>
+      <div class="home-heading-block">
+        <div class="eyebrow">${escapeHtml(eyebrowText)}</div>
+        <h2 class="page-display-title">Today&rsquo;s route</h2>
+      </div>
 
-      ${after3BannerHtml}
       ${renderRunSwitcherHtml(activeRun)}
-      ${timerAlertHtml}
 
-      <section class="walk-hero-card" data-testid="route-hero">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div class="small muted" style="font-weight:700">${escapeHtml(runMeta.label.toUpperCase())}</div>
-          <span class="pill ${progress.doneCount >= progress.totalActive && progress.totalActive > 0 ? 'pill-green' : progress.inProgressCount > 0 ? 'pill-info' : 'pill-gray'}">
-            ${progress.doneCount} / ${progress.totalActive} done
-          </span>
-        </div>
-        <div class="walk-hero-floor">${escapeHtml(walkHeadline)}</div>
-        <div class="progress-track" aria-hidden="true">
-          <div class="progress-fill" style="width:${progressPct}%"></div>
+      <section class="route-hero-card" data-testid="route-hero">
+        <div class="route-hero-head">
+          <span class="route-hero-icon" aria-hidden="true">${ICONS.building}</span>
+          <div style="min-width:0;flex:1">
+            <div class="route-hero-title">${escapeHtml(heroTitle)}</div>
+            <div class="route-hero-sub">${activeFloors.length} stops &bull; ${progress.doneCount} of ${progress.totalActive} complete${alerts.totalCount ? ` &bull; ${alerts.totalCount} ${alerts.totalCount === 1 ? 'alert' : 'alerts'}` : ''}</div>
+          </div>
         </div>
         ${
           resumeFloor
-            ? `<button type="button" class="btn btn-primary btn-block" id="btn-home-start-route" data-open-floor="${escapeHtml(resumeFloor.id)}">${escapeHtml(walkCtaLabel)}</button>`
+            ? `
+              <button type="button" class="hero-cta-btn" id="btn-home-start-route" data-open-floor="${escapeHtml(resumeFloor.id)}">
+                <span>${escapeHtml(ctaLabel)}</span>
+                <span aria-hidden="true">→</span>
+              </button>
+            `
             : ''
         }
       </section>
 
-      <section class="card quick-log-card" data-testid="quick-log-box">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <div style="font-weight:800;font-size:1rem">Quick Log</div>
-          <span class="small muted">Type or dictate</span>
+      <section class="stops-section">
+        <div class="stops-header">
+          <span class="stops-title">Stops</span>
+          <span class="stops-meta">${progress.doneCount} of ${progress.totalActive} complete</span>
         </div>
-        <form id="quick-log-form" class="quick-log-form">
-          <input
-            type="text"
-            id="quick-log-input"
-            class="input quick-log-input"
-            placeholder="e.g. replaced whole milk in 27"
-            aria-label="Quick log command"
-          >
-          <button type="submit" class="btn btn-primary btn-compact" id="quick-log-send">Log</button>
-        </form>
-        ${errBannerHtml}
-        ${historyHtml}
+        <div class="stops-card">${stopsRowsHtml}</div>
       </section>
-
-      <button type="button" class="${alertCardClass}" style="text-align:left" data-nav="alerts">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%">
-          <div class="banner-title">${escapeHtml(alertHeadline)}</div>
-          <span aria-hidden="true" style="font-weight:800">›</span>
-        </div>
-        ${
-          alerts.snoozed.length > 0
-            ? `<div class="small muted">${alerts.snoozed.length} skipped until tomorrow</div>`
-            : alerts.reserveLow.length > 0
-            ? `<div class="small muted">Plus ${alerts.reserveLow.length} low floor reserves</div>`
-            : ''
-        }
-      </button>
     `,
     bind(root) {
       root.querySelectorAll('[data-select-run]').forEach((btn) => {
@@ -1196,51 +1283,12 @@ export function renderHomeScreen({
       root.querySelectorAll('[data-open-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
       });
-      root.querySelectorAll('[data-nav]').forEach((btn) => {
-        btn.addEventListener('click', () => navigate(btn.dataset.nav));
-      });
-
-      const qInput = root.querySelector('#quick-log-input');
-      root.querySelector('#quick-log-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        await submitQuickLogWithConfirm({
-          state,
-          rawText: qInput.value,
-          commit,
-          rerender,
-          onSuccess(result) {
-            showToast(result.message);
-          },
-          onError(errMsg) {
-            lastQuickLogFeedback = errMsg;
-            rerender();
-          },
-        });
-      });
-
-      root.querySelectorAll('[data-qlog-example]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          qInput.value = btn.dataset.qlogExample;
-          qInput.focus();
-        });
-      });
-
-      root.querySelectorAll('[data-undo-qlog]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (undoQuickLogEntry(state, btn.dataset.undoQlog)) {
-            lastQuickLogFeedback = null;
-            await commit();
-            showToast('Undone');
-            rerender();
-          }
-        });
-      });
     },
   };
 }
 
 /**
- * Screen 2: Floors List
+ * Screen 2: Floors List (clean numbered stop cards matching Today's route aesthetic)
  */
 export function renderFloorsScreen({
   state,
@@ -1265,40 +1313,29 @@ export function renderFloorsScreen({
         .map((loc, idx) => {
           const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now, activeRun);
           const runStatus = getFloorRunStatus(state, loc.id, activeRun, now);
-          const timers = getFloorRunningTimers(loc, now, state);
-
-          let runPill = `<span class="pill pill-gray">Stop ${idx + 1} • To check</span>`;
-          if (runStatus === 'done') {
-            runPill = `<span class="pill pill-green">Stop ${idx + 1} • Done ✓</span>`;
-          } else if (runStatus === 'in_progress') {
-            runPill = `<span class="pill pill-info">Stop ${idx + 1} • In progress</span>`;
-          }
-
-          const timerPillsHtml = timers.map((t) => renderTimerBadgeHtml(t)).join('');
+          const stopNum = String(idx + 1).padStart(2, '0');
 
           const alertPill =
             summary.alertCount > 0
-              ? `<span class="pill ${summary.color === 'red' ? 'pill-red' : 'pill-orange'}">${summary.alertCount} ${summary.alertCount === 1 ? 'alert' : 'alerts'}</span>`
+              ? `<span class="pill ${summary.color === 'red' ? 'pill-now' : summary.color === 'plum' ? 'pill-plum' : 'pill-next'}">${summary.alertCount} ${summary.alertCount === 1 ? 'alert' : 'alerts'}</span>`
               : '';
-
           const waitPill =
             summary.waitCount > 0
-              ? `<span class="pill pill-blue">${summary.waitCount} can wait</span>`
+              ? `<span class="pill pill-wait">${summary.waitCount} wait</span>`
               : '';
-
           const fruitPill =
             loc.hasFruitCheck && !isFruitCheckDone(state.cleaning[loc.id], now)
-              ? `<span class="pill pill-orange">Fruit due</span>`
+              ? `<span class="pill pill-low">Fruit due</span>`
               : '';
-
-          const reservePill =
-            summary.reserveAlertCount > 0
-              ? `<span class="pill pill-orange">Reserve low (${summary.reserveAlertCount})</span>`
-              : '';
-
-          const cartIconHtml =
+          const cartPill =
             loc.needsCart === 'yes'
-              ? `<span class="pill pill-info" title="Needs cart" aria-label="Needs cart">${ICONS.cart} Cart</span>`
+              ? `<span class="pill pill-gray" title="Needs cart">${ICONS.cart} Cart</span>`
+              : '';
+          const donePill =
+            runStatus === 'done'
+              ? `<span class="pill pill-green">Done ✓</span>`
+              : runStatus === 'in_progress'
+              ? `<span class="pill pill-wait">In progress</span>`
               : '';
 
           const subBits = [];
@@ -1308,51 +1345,36 @@ export function renderFloorsScreen({
           }
 
           return `
-            <button type="button" class="list-row-btn status-stripe-${summary.color}" data-open-floor="${escapeHtml(loc.id)}">
-              <div class="list-row-main">
-                <div class="list-row-title">
+            <button type="button" class="stop-row status-row-${summary.color}" data-open-floor="${escapeHtml(loc.id)}">
+              <span class="stop-num-box ${runStatus === 'done' ? 'is-done' : ''}">${escapeHtml(stopNum)}</span>
+              <span class="stop-row-body">
+                <span class="stop-row-title">
                   <span class="status-dot dot-${summary.color}" aria-hidden="true"></span>
                   <span>${escapeHtml(formatLocationTitle(loc))}</span>
-                  ${cartIconHtml}
-                </div>
-                ${subBits.length ? `<div class="small muted">${escapeHtml(subBits.join(' • '))}</div>` : ''}
-                <div class="pill-row">
-                  ${runPill}
-                  ${timerPillsHtml}
-                  ${alertPill}
-                  ${waitPill}
-                  ${fruitPill}
-                  ${reservePill}
-                </div>
-              </div>
-              <span aria-hidden="true" style="font-size:1.3rem;font-weight:700;color:var(--text-muted)">›</span>
+                </span>
+                ${subBits.length ? `<span class="stop-row-sub">${escapeHtml(subBits.join(' • '))}</span>` : ''}
+                ${
+                  donePill || alertPill || waitPill || fruitPill || cartPill
+                    ? `<span class="pill-row" style="margin-top:4px">${donePill}${alertPill}${waitPill}${fruitPill}${cartPill}</span>`
+                    : ''
+                }
+              </span>
+              <span class="stop-chevron" aria-hidden="true">${ICONS.chevron}</span>
             </button>
           `;
         })
         .join('')
-    : `<div class="card">No active floors. Turn on a floor in Settings.</div>`;
+    : `<div class="empty-inline">No active floors. Turn on a floor in Settings.</div>`;
 
   const inactiveNoteHtml =
     inactiveCount > 0
       ? `
-        <div class="card card-stack">
+        <div class="card card-stack" style="padding:13px 16px">
           <div class="small muted">${inactiveCount} inactive ${inactiveCount === 1 ? 'floor is' : 'floors are'} hidden.</div>
           <button type="button" class="btn btn-secondary btn-compact" id="btn-manage-floors">Edit Floors in Settings</button>
         </div>
       `
       : '';
-
-  const continueBtnHtml = resumeFloor
-    ? `
-      <button type="button" class="btn btn-primary btn-block" id="btn-continue-route" data-open-floor="${escapeHtml(resumeFloor.id)}">
-        ${
-          progress.doneCount >= progress.totalActive && progress.totalActive > 0
-            ? `Run Complete — Open ${escapeHtml(formatLocationTitle(resumeFloor))}`
-            : `Continue ${escapeHtml(runMeta.shortLabel)} Walk → ${escapeHtml(formatLocationTitle(resumeFloor))}`
-        }
-      </button>
-    `
-    : '';
 
   return {
     title: 'Floors',
@@ -1360,8 +1382,21 @@ export function renderFloorsScreen({
     html: `
       ${after3BannerHtml}
       ${renderRunSwitcherHtml(activeRun)}
-      ${continueBtnHtml}
-      <div class="card-stack">${rowsHtml}</div>
+      ${
+        resumeFloor
+          ? `
+            <button type="button" class="hero-cta-btn" id="btn-continue-route" data-open-floor="${escapeHtml(resumeFloor.id)}">
+              <span>${
+                progress.doneCount >= progress.totalActive && progress.totalActive > 0
+                  ? `Run complete — Open ${escapeHtml(resumeFloor.name)}`
+                  : `Continue ${escapeHtml(runMeta.shortLabel)} Walk • ${escapeHtml(resumeFloor.name)}`
+              }</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          `
+          : ''
+      }
+      <div class="stops-card">${rowsHtml}</div>
       ${inactiveNoteHtml}
     `,
     bind(root) {
@@ -1371,16 +1406,16 @@ export function renderFloorsScreen({
       root.querySelectorAll('[data-open-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
       });
-      const manageBtn = root.querySelector('#btn-manage-floors');
-      if (manageBtn) {
-        manageBtn.addEventListener('click', () => navigate('settings-floors'));
-      }
+      root.querySelector('#btn-manage-floors')?.addEventListener('click', () => {
+        navigate('settings-floors');
+      });
     },
   };
 }
 
 /**
- * Screen 3: Floor Checklist
+ * Screen 3: Floor Checklist (NO cleaning checklist, NO 30-min timer, NO inline quick log;
+ * Check all ✓ on every category & choice, plus lightweight Weekly fruit check on 27 Front & 28)
  */
 export function renderFloorDetailScreen({
   state,
@@ -1412,10 +1447,9 @@ export function renderFloorDetailScreen({
   const activeFloors = state.locations.filter((loc) => loc.active);
   const activeIdx = activeFloors.findIndex((loc) => loc.id === floor.id);
   const nextFloor = getNextActiveFloor(state, floor.id, activeRun, now);
-  const runMeta = getRunMeta(activeRun);
   const runStatus = getFloorRunStatus(state, floor.id, activeRun, now);
-  const runningTimers = getFloorRunningTimers(floor, now, state);
-  const activeFilter = floorFilterById.get(floor.id) || 'all';
+  const savedFilter = floorFilterById.get(floor.id);
+  const activeFilter = savedFilter === 'needs' ? 'needs' : 'all';
   const after3Pm = isAfterWorkdayReset(now);
 
   const stopLabel =
@@ -1429,51 +1463,32 @@ export function renderFloorDetailScreen({
       : '';
 
   const after3BannerHtml = after3Pm
-    ? `<div class="workday-banner">After 3:00 PM Reset • Ready for ${escapeHtml(formatWorkdayHeading(now))}</div>`
-    : '';
-
-  const timersBannerHtml = runningTimers.length
-    ? runningTimers
-        .map((t) =>
-          t.isReady
-            ? `
-              <div class="banner banner-green">
-                <div class="banner-title">${escapeHtml(t.name)} finished!</div>
-                <div class="small">Mark Morning or Last run clean Done below to finish.</div>
-              </div>
-            `
-            : `
-              <div class="banner banner-info">
-                <div class="banner-title">${escapeHtml(t.name)} (${t.remainingMinutes} min left)</div>
-                <div class="small">Ready at ${escapeHtml(t.readyTimeLabel)}. Tap Pause below anytime.</div>
-              </div>
-            `
-        )
-        .join('')
+    ? `<div class="workday-banner">After 3:00 PM • Ready for ${escapeHtml(formatWorkdayHeading(now))}</div>`
     : '';
 
   const pinnedNoteHtml = floor.notes?.trim()
     ? `
-      <div class="banner banner-info" style="padding:10px 12px">
+      <div class="banner banner-info" style="padding:11px 14px">
         <div class="small">${escapeHtml(floor.notes)}</div>
       </div>
     `
     : '';
 
   const cleaningEntry = state.cleaning[floor.id];
-  const morningDone = isMorningCleanDone(cleaningEntry, now);
-  const finishingDone = isFinishingCleanDone(cleaningEntry, now);
   const fruitDone = isFruitCheckDone(cleaningEntry, now);
-  const weeklyDone = isWeeklyCleanDone(cleaningEntry, now);
-  const showFloorWeekly = shouldShowWeeklyClean(now, state.settings.alwaysShowWeeklyClean);
-  const floorTimer = runningTimers[0] || null;
-  const pendingCleanCount =
-    (morningDone ? 0 : 1) +
-    (finishingDone ? 0 : 1) +
-    (floor.hasFruitCheck && !fruitDone ? 1 : 0) +
-    (showFloorWeekly && !weeklyDone ? 1 : 0);
+  const fruitCheckBannerHtml = floor.hasFruitCheck
+    ? `
+      <button type="button" class="fruit-row${fruitDone ? ' is-checked' : ''}" data-fruit-check="${escapeHtml(floor.id)}">
+        <span class="check-box" aria-hidden="true">${fruitDone ? '✓' : ''}</span>
+        <span style="min-width:0;flex:1;text-align:left">
+          <span style="display:block;font-weight:600;font-size:0.95rem">Weekly fruit check</span>
+          <span class="small muted">Last checked: ${escapeHtml(cleaningEntry?.lastFruitAt ? formatLocalDateTime(cleaningEntry.lastFruitAt, now) : 'Never')}</span>
+        </span>
+        <span class="pill ${fruitDone ? 'pill-green' : 'pill-low'}">${fruitDone ? 'Done' : 'This week'}</span>
+      </button>
+    `
+    : '';
 
-  // Pre-scan enabled items into Milks vs Checklist Supplies
   const enabledAll = [];
   let needsCount = 0;
 
@@ -1517,35 +1532,30 @@ export function renderFloorDetailScreen({
     <div class="filter-row" role="tablist" aria-label="Filter floor checklist">
       <button type="button" class="filter-chip${activeFilter === 'all' ? ' is-active' : ''}" data-floor-filter="all">All (${enabledAll.length})</button>
       <button type="button" class="filter-chip${activeFilter === 'needs' ? ' is-active' : ''}" data-floor-filter="needs">Needs check (${needsCount})</button>
-      <button type="button" class="filter-chip${activeFilter === 'cleaning' ? ' is-active' : ''}" data-floor-filter="cleaning">Cleaning (${pendingCleanCount})</button>
     </div>
-    <form id="floor-quick-log-form" class="floor-quick-log" data-testid="floor-quick-log">
-      <input
-        type="text"
-        id="floor-qlog-input"
-        class="input quick-log-input"
-        placeholder="e.g. oat milk 12/24"
-        aria-label="Quick note for ${escapeHtml(formatLocationTitle(floor))}"
-      >
-      <button type="submit" class="btn btn-primary btn-compact" id="floor-qlog-send">Log</button>
-    </form>
   `;
 
-  // 1) Milk Picture Grid (KEPT AS-IS)
+  // 1) Milk Picture Grid + Check all
   const milkInfos = enabledAll.filter((x) => {
     if (!x.item.tracksExpiration) return false;
-    if (activeFilter === 'cleaning') return false;
     if (activeFilter === 'needs') return x.needsAttention;
     return true;
   });
+  const uncountedMilkIds = milkInfos
+    .filter((x) => !x.entry.alwaysBring && x.entry.activeCount === null)
+    .map((x) => x.item.id);
 
   const milkGridSectionHtml =
-    activeFilter !== 'cleaning' && milkInfos.length > 0
+    milkInfos.length > 0
       ? `
         <section class="card-stack">
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px">
-            <h3 class="section-heading" style="margin:0">Milks — Tap Picture</h3>
-            <span class="small muted">${milkInfos.length}</span>
+          <div class="section-header-row">
+            <h3 class="section-heading" style="margin:0">Milks (${milkInfos.length})</h3>
+            ${
+              uncountedMilkIds.length > 0
+                ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncountedMilkIds.join(','))}" data-check-all-label="Milks">Check all ✓</button>`
+                : `<span class="small muted">All counted</span>`
+            }
           </div>
           <div class="milk-grid">
             ${milkInfos
@@ -1573,7 +1583,7 @@ export function renderFloorDetailScreen({
                     break;
                   }
                   if (cls.status === 'expiring_soon' && !urgentExpBadge) {
-                    urgentExpBadge = `<span class="milk-tile-exp">${Math.max(0, cls.daysLeft)}d</span>`;
+                    urgentExpBadge = `<span class="milk-tile-exp">${cls.isWeekend ? 'WKND' : `${Math.max(0, cls.daysLeft)}d`}</span>`;
                   }
                 }
 
@@ -1597,53 +1607,56 @@ export function renderFloorDetailScreen({
       `
       : '';
 
-  // 2) Floor Reminders & Stuff Needed (Hierarchy sorted Red -> Orange -> Blue -> Done)
+  // 2) Floor Reminders & Needed + Check all
   const sortedReminders = getSortedFloorReminders(floor).filter((rem) => {
-    if (activeFilter === 'cleaning') return false;
     if (activeFilter === 'needs') return !rem.done;
     return true;
   });
 
-  const remindersSectionHtml =
-    activeFilter !== 'cleaning'
-      ? `
-        <section class="card card-stack" data-testid="floor-reminders">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <h3 class="section-heading" style="margin:0">Reminders &amp; Needed (${openReminders.length})</h3>
-            <button type="button" class="date-add-btn" id="btn-add-reminder">+ Add</button>
-          </div>
+  const remindersSectionHtml = `
+    <section class="card card-stack" data-testid="floor-reminders">
+      <div class="section-header-row">
+        <h3 class="section-heading" style="margin:0">Reminders &amp; Needed (${openReminders.length})</h3>
+        <div style="display:flex;align-items:center;gap:6px">
           ${
-            sortedReminders.length
-              ? sortedReminders
-                  .map((rem) => {
-                    const cls = rem.done
-                      ? 'is-done'
-                      : rem.priority === 'now'
-                      ? 'is-now'
-                      : rem.priority === 'wait'
-                      ? 'is-wait'
-                      : 'is-next';
-                    return `
-                      <div class="reminder-row ${cls}">
-                        <button type="button" class="supply-check-tap" data-rem-done="${escapeHtml(rem.id)}" aria-label="Toggle reminder ${escapeHtml(rem.text)}">
-                          <span class="supply-circle" style="${rem.done ? 'background:var(--green);border-color:var(--green);color:#fff' : ''}">${rem.done ? '✓' : ''}</span>
-                        </button>
-                        <button type="button" class="supply-main-btn" data-rem-menu="${escapeHtml(rem.id)}">
-                          <span class="reminder-text" style="font-weight:700;font-size:0.96rem">${escapeHtml(rem.text)}</span>
-                          ${reminderPriorityBadgeHtml(rem)}
-                        </button>
-                        <button type="button" class="date-del-x" data-rem-del="${escapeHtml(rem.id)}" aria-label="Delete reminder">×</button>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : `<div class="small muted">No reminders on this floor yet.</div>`
+            openReminders.length > 0
+              ? `<button type="button" class="check-all-btn" id="btn-check-all-reminders">Check all ✓</button>`
+              : ''
           }
-        </section>
-      `
-      : '';
+          <button type="button" class="date-add-btn" id="btn-add-reminder">+ Add</button>
+        </div>
+      </div>
+      ${
+        sortedReminders.length
+          ? sortedReminders
+              .map((rem) => {
+                const cls = rem.done
+                  ? 'is-done'
+                  : rem.priority === 'now'
+                  ? 'is-now'
+                  : rem.priority === 'wait'
+                  ? 'is-wait'
+                  : 'is-next';
+                return `
+                  <div class="reminder-row ${cls}">
+                    <button type="button" class="supply-check-tap" data-rem-done="${escapeHtml(rem.id)}" aria-label="Toggle reminder ${escapeHtml(rem.text)}">
+                      <span class="supply-circle" style="${rem.done ? 'background:var(--green);border-color:var(--green);color:#fff' : ''}">${rem.done ? '✓' : ''}</span>
+                    </button>
+                    <button type="button" class="supply-main-btn" data-rem-menu="${escapeHtml(rem.id)}">
+                      <span class="reminder-text" style="font-weight:600;font-size:0.95rem">${escapeHtml(rem.text)}</span>
+                      ${reminderPriorityBadgeHtml(rem)}
+                    </button>
+                    <button type="button" class="date-del-x" data-rem-del="${escapeHtml(rem.id)}" aria-label="Delete reminder">×</button>
+                  </div>
+                `;
+              })
+              .join('')
+          : `<div class="small muted">No reminders on this floor yet.</div>`
+      }
+    </section>
+  `;
 
-  // 3) Color-Coded Supplies Checklist (Daily categories + smart Last Run / Weekly Espresso & Powders card)
+  // 3) Supplies & Snacks Checklist + Check all on EVERY category
   const renderSupplyRowsHtml = (catItems, isWeeklyGroup = false) =>
     catItems
       .map((item) => {
@@ -1677,297 +1690,202 @@ export function renderFloorDetailScreen({
       })
       .join('');
 
-  let categoriesHtml = '';
-  if (activeFilter !== 'cleaning') {
-    const regularSections = [];
-    const deferredEspressoSections = [];
-    const flaggedEspressoInfos = [];
-    let espressoTotalCount = 0;
-    let espressoCheckedCount = 0;
-    let espressoUncheckedCount = 0;
+  const regularSections = [];
+  const deferredEspressoSections = [];
+  const flaggedEspressoInfos = [];
+  let espressoTotalCount = 0;
+  let espressoCheckedCount = 0;
+  const espressoUncheckedIds = [];
 
-    for (const cat of state.categories) {
-      const catItemsRaw = state.items.filter((item) => {
-        if (item.tracksExpiration) return false;
+  for (const cat of state.categories) {
+    const catItemsRaw = state.items.filter((item) => {
+      if (item.tracksExpiration) return false;
+      const info = enabledById.get(item.id);
+      return Boolean(info && item.categoryId === cat.id);
+    });
+    if (catItemsRaw.length === 0) continue;
+
+    const isSpecialEspressoCat =
+      isEspressoOrPowderItem(catItemsRaw[0]) &&
+      (espressoSchedule === 'weekly' || (espressoSchedule === 'last_run' && activeRun === 'morning'));
+
+    if (isSpecialEspressoCat) {
+      const sortedSpecial = getSortedChecklistItems(floor, catItemsRaw, now);
+      for (const item of sortedSpecial) {
         const info = enabledById.get(item.id);
-        if (!info || item.categoryId !== cat.id) return false;
-        return true;
-      });
-      if (catItemsRaw.length === 0) continue;
-
-      const isSpecialEspressoCat =
-        isEspressoOrPowderItem(catItemsRaw[0]) &&
-        (espressoSchedule === 'weekly' || (espressoSchedule === 'last_run' && activeRun === 'morning'));
-
-      if (isSpecialEspressoCat) {
-        const sortedSpecial = getSortedChecklistItems(floor, catItemsRaw, now);
-        for (const item of sortedSpecial) {
-          const info = enabledById.get(item.id);
-          espressoTotalCount += 1;
-          if (info.cStatus === 'ok' || info.cStatus === 'always_bring') espressoCheckedCount += 1;
-          else if (info.cStatus === null) espressoUncheckedCount += 1;
-          if (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait') {
-            flaggedEspressoInfos.push(info);
-          }
-        }
-        deferredEspressoSections.push({
-          cat,
-          items: sortedSpecial,
-        });
-        continue;
-      }
-
-      const visibleCatItems = catItemsRaw.filter((item) => {
-        const info = enabledById.get(item.id);
-        if (activeFilter === 'needs') return info.needsAttention;
-        return true;
-      });
-      if (visibleCatItems.length === 0) continue;
-
-      const sortedItems = getSortedChecklistItems(floor, visibleCatItems, now);
-      const isSnackCat =
-        cat.id === 'cat-snacks' ||
-        (sortedItems.length > 0 && sortedItems.some((it) => Boolean(getSnackPhotoKey(it))));
-
-      if (isSnackCat) {
-        regularSections.push(`
-          <section class="card-stack" data-testid="snacks-grid-section">
-            <div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px">
-              <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} — Tap Picture</h3>
-              <span class="small muted">${sortedItems.length}</span>
-            </div>
-            <div class="snack-grid">
-              ${sortedItems
-                .map((item) => {
-                  const { cStatus } = enabledById.get(item.id);
-                  const tileCls =
-                    cStatus === 'now'
-                      ? 'is-now'
-                      : cStatus === 'next'
-                      ? 'is-next'
-                      : cStatus === 'wait'
-                      ? 'is-wait'
-                      : cStatus === 'ok'
-                      ? 'is-ok'
-                      : '';
-                  const badgeText =
-                    cStatus === 'now'
-                      ? 'NOW'
-                      : cStatus === 'next'
-                      ? 'Next'
-                      : cStatus === 'wait'
-                      ? 'Wait'
-                      : cStatus === 'ok'
-                      ? '✓'
-                      : '—';
-                  const graphic = getSnackGraphicHtml(item, 68);
-                  return `
-                    <button type="button" class="snack-tile ${tileCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
-                      <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
-                      ${graphic || `<span class="snack-tile-fallback">${escapeHtml(item.name)}</span>`}
-                      <span class="snack-tile-name">${escapeHtml(item.name)}</span>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </section>
-        `);
-      } else {
-        regularSections.push(`
-          <section class="card-stack">
-            <h3 class="section-heading">${escapeHtml(cat.name)}</h3>
-            <div class="clean-list-card">${renderSupplyRowsHtml(sortedItems, false)}</div>
-          </section>
-        `);
-      }
-    }
-
-    let flaggedEspressoHtml = '';
-    if (flaggedEspressoInfos.length > 0) {
-      const flaggedItems = flaggedEspressoInfos.map((x) => x.item);
-      flaggedEspressoHtml = `
-        <section class="card-stack" data-testid="flagged-espresso-section">
-          <h3 class="section-heading">Flagged Espresso &amp; Powders</h3>
-          <div class="clean-list-card">${renderSupplyRowsHtml(flaggedItems, espressoSchedule === 'weekly')}</div>
-        </section>
-      `;
-    }
-
-    let specialEspressoCardHtml = '';
-    if (deferredEspressoSections.length > 0 && activeFilter === 'all') {
-      const isExpanded = expandedEspressoFloorIds.has(floor.id);
-      const isWeeklyGroup = espressoSchedule === 'weekly';
-      let headerPillHtml = `<span class="pill pill-blue">Last run (12:00 PM)</span>`;
-      if (isWeeklyGroup) {
-        if (flaggedEspressoInfos.length > 0) {
-          headerPillHtml = `<span class="pill pill-orange">${flaggedEspressoInfos.length} flagged</span>`;
-        } else if (espressoTotalCount > 0 && espressoCheckedCount >= espressoTotalCount) {
-          headerPillHtml = `<span class="pill pill-green">Checked this week ✓</span>`;
-        } else if (espressoCheckedCount > 0) {
-          headerPillHtml = `<span class="pill pill-info">${espressoCheckedCount}/${espressoTotalCount} this week</span>`;
-        } else {
-          headerPillHtml = `<span class="pill pill-gray">Weekly (${espressoTotalCount})</span>`;
+        espressoTotalCount += 1;
+        if (info.cStatus === 'ok' || info.cStatus === 'always_bring') espressoCheckedCount += 1;
+        else if (info.cStatus === null) espressoUncheckedIds.push(item.id);
+        if (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait') {
+          flaggedEspressoInfos.push(info);
         }
       }
+      deferredEspressoSections.push({ cat, items: sortedSpecial });
+      continue;
+    }
 
-      const bodySectionsHtml = isExpanded
-        ? `
-          <div class="espresso-schedule-body">
+    const visibleCatItems = catItemsRaw.filter((item) => {
+      const info = enabledById.get(item.id);
+      if (activeFilter === 'needs') return info.needsAttention;
+      return true;
+    });
+    if (visibleCatItems.length === 0) continue;
+
+    const sortedItems = getSortedChecklistItems(floor, visibleCatItems, now);
+    const uncheckedIds = sortedItems
+      .filter((item) => enabledById.get(item.id)?.cStatus === null)
+      .map((item) => item.id);
+
+    const isSnackCat =
+      cat.id === 'cat-snacks' ||
+      (sortedItems.length > 0 && sortedItems.some((it) => Boolean(getSnackPhotoKey(it))));
+
+    if (isSnackCat) {
+      regularSections.push(`
+        <section class="card-stack" data-testid="snacks-grid-section">
+          <div class="section-header-row">
+            <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} (${sortedItems.length})</h3>
             ${
-              isWeeklyGroup && espressoUncheckedCount > 0
-                ? `<button type="button" class="btn btn-secondary btn-compact" id="btn-check-weekly-espresso">Check all good this week ✓</button>`
-                : ''
+              uncheckedIds.length > 0
+                ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncheckedIds.join(','))}" data-check-all-label="${escapeHtml(cat.name)}">Check all ✓</button>`
+                : `<span class="small muted">Checked</span>`
             }
-            ${deferredEspressoSections
-              .map(
-                ({ cat, items: secItems }) => `
-                  <div class="card-stack">
-                    <div class="small muted" style="font-weight:700">${escapeHtml(cat.name)}</div>
-                    <div class="clean-list-card">${renderSupplyRowsHtml(secItems, isWeeklyGroup)}</div>
-                  </div>
-                `
-              )
+          </div>
+          <div class="snack-grid">
+            ${sortedItems
+              .map((item) => {
+                const { cStatus } = enabledById.get(item.id);
+                const tileCls =
+                  cStatus === 'now'
+                    ? 'is-now'
+                    : cStatus === 'next'
+                    ? 'is-next'
+                    : cStatus === 'wait'
+                    ? 'is-wait'
+                    : cStatus === 'ok'
+                    ? 'is-ok'
+                    : '';
+                const badgeText =
+                  cStatus === 'now'
+                    ? 'NOW'
+                    : cStatus === 'next'
+                    ? 'Next'
+                    : cStatus === 'wait'
+                    ? 'Wait'
+                    : cStatus === 'ok'
+                    ? '✓'
+                    : '—';
+                const graphic = getSnackGraphicHtml(item, 68);
+                return `
+                  <button type="button" class="snack-tile ${tileCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
+                    <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
+                    ${graphic || `<span class="snack-tile-fallback">${escapeHtml(item.name)}</span>`}
+                    <span class="snack-tile-name">${escapeHtml(item.name)}</span>
+                  </button>
+                `;
+              })
               .join('')}
           </div>
-        `
-        : '';
-
-      specialEspressoCardHtml = `
-        <section class="card card-stack espresso-schedule-card" data-testid="espresso-schedule-card">
-          <div class="espresso-schedule-head">
-            <div style="min-width:0;flex:1">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <strong style="font-size:0.98rem">${isWeeklyGroup ? 'Espresso & Powders • Weekly' : 'Espresso & Powders • Last run'}</strong>
-                ${headerPillHtml}
-              </div>
-              <div class="small muted" style="margin-top:3px">
-                ${
-                  isWeeklyGroup
-                    ? 'Bigger containers — check when needed (resets Sunday 3 PM)'
-                    : 'Only done on Last run (12:00 PM) — hidden during Morning walk'
-                }
-              </div>
-            </div>
-            <button type="button" class="btn btn-secondary btn-compact" data-toggle-espresso-card="${escapeHtml(floor.id)}">
-              ${isExpanded ? 'Hide' : `Open (${espressoTotalCount})`}
-            </button>
-          </div>
-          ${bodySectionsHtml}
         </section>
-      `;
-    }
-
-    categoriesHtml = regularSections.join('') + flaggedEspressoHtml + specialEspressoCardHtml;
-
-    if (!milkGridSectionHtml && !categoriesHtml) {
-      if (activeFilter === 'needs') {
-        categoriesHtml = `
-          <div class="banner banner-green">
-            <div class="banner-title">Everything checked!</div>
-            <div class="small">All items for this run on this floor are handled.</div>
+      `);
+    } else {
+      regularSections.push(`
+        <section class="card-stack">
+          <div class="section-header-row">
+            <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)}</h3>
+            ${
+              uncheckedIds.length > 0
+                ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncheckedIds.join(','))}" data-check-all-label="${escapeHtml(cat.name)}">Check all ✓</button>`
+                : `<span class="small muted">Checked</span>`
+            }
           </div>
-        `;
-      } else {
-        categoriesHtml = `<div class="card">No items enabled on this floor yet.</div>`;
-      }
+          <div class="clean-list-card">${renderSupplyRowsHtml(sortedItems, false)}</div>
+        </section>
+      `);
     }
   }
 
-  // 4) Generic Morning / Last Run / Fruit / Timer / Weekly Deep Clean (NO specific machine names)
-  const morningCleanRowHtml = `
-    <button type="button" class="check-row${morningDone ? ' is-checked' : ''}" data-morning-clean="${escapeHtml(floor.id)}">
-      <span class="check-box" aria-hidden="true">${morningDone ? '✓' : ''}</span>
-      <div class="check-body">
-        <div class="check-title">Morning check &amp; clean (6:30 AM)</div>
-        <div class="small muted">Last done: ${escapeHtml(cleaningEntry?.lastMorningAt ? formatLocalDateTime(cleaningEntry.lastMorningAt, now) : 'Never')}</div>
-      </div>
-      <span class="pill ${morningDone ? 'pill-green' : 'pill-gray'}">${morningDone ? 'Done' : 'To do'}</span>
-    </button>
-  `;
+  let flaggedEspressoHtml = '';
+  if (flaggedEspressoInfos.length > 0) {
+    flaggedEspressoHtml = `
+      <section class="card-stack" data-testid="flagged-espresso-section">
+        <h3 class="section-heading">Flagged Espresso &amp; Powders</h3>
+        <div class="clean-list-card">${renderSupplyRowsHtml(flaggedEspressoInfos.map((x) => x.item), espressoSchedule === 'weekly')}</div>
+      </section>
+    `;
+  }
 
-  const finishingCleanRowHtml = `
-    <button type="button" class="check-row${finishingDone ? ' is-checked' : ''}" data-finishing-clean="${escapeHtml(floor.id)}">
-      <span class="check-box" aria-hidden="true">${finishingDone ? '✓' : ''}</span>
-      <div class="check-body">
-        <div class="check-title">Last run check &amp; clean (12:00 PM)</div>
-        <div class="small muted">Last done: ${escapeHtml(cleaningEntry?.lastFinishingAt ? formatLocalDateTime(cleaningEntry.lastFinishingAt, now) : 'Never')}</div>
-      </div>
-      <span class="pill ${finishingDone ? 'pill-green' : 'pill-gray'}">${finishingDone ? 'Done' : 'To do'}</span>
-    </button>
-  `;
+  let specialEspressoCardHtml = '';
+  if (deferredEspressoSections.length > 0 && activeFilter === 'all') {
+    const isExpanded = expandedEspressoFloorIds.has(floor.id);
+    const isWeeklyGroup = espressoSchedule === 'weekly';
+    let headerPillHtml = `<span class="pill pill-wait">Last run (12:00 PM)</span>`;
+    if (isWeeklyGroup) {
+      if (flaggedEspressoInfos.length > 0) {
+        headerPillHtml = `<span class="pill pill-next">${flaggedEspressoInfos.length} flagged</span>`;
+      } else if (espressoTotalCount > 0 && espressoCheckedCount >= espressoTotalCount) {
+        headerPillHtml = `<span class="pill pill-green">This week ✓</span>`;
+      } else if (espressoCheckedCount > 0) {
+        headerPillHtml = `<span class="pill pill-wait">${espressoCheckedCount}/${espressoTotalCount} this week</span>`;
+      } else {
+        headerPillHtml = `<span class="pill pill-gray">Weekly (${espressoTotalCount})</span>`;
+      }
+    }
 
-  const cleanTimerRowHtml =
-    floor.cleanTimerMinutes > 0
+    const bodySectionsHtml = isExpanded
       ? `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 2px">
-          <div style="min-width:0;flex:1">
-            <div style="font-weight:700;font-size:0.94rem">${floor.cleanTimerMinutes}-min clean timer</div>
-            <div class="small muted">${
-              floorTimer
-                ? floorTimer.isReady
-                  ? 'Finished — mark cleaning Done above'
-                  : `${floorTimer.remainingMinutes} min left (ready ${floorTimer.readyTimeLabel})`
-                : 'Start timer and walk other floors while it runs'
-            }</div>
-          </div>
+        <div class="espresso-schedule-body">
           ${
-            floorTimer
-              ? renderTimerBadgeHtml(floorTimer)
-              : `<button type="button" class="btn btn-secondary btn-compact" data-start-floor-timer="${escapeHtml(floor.id)}">Start ${floor.cleanTimerMinutes}m</button>`
+            espressoUncheckedIds.length > 0
+              ? `<button type="button" class="check-all-btn" style="align-self:flex-start" data-check-all-items="${escapeHtml(espressoUncheckedIds.join(','))}" data-check-all-label="Espresso &amp; Powders">${isWeeklyGroup ? 'Check all good this week ✓' : 'Check all ✓'}</button>`
+              : ''
           }
+          ${deferredEspressoSections
+            .map(
+              ({ cat, items: secItems }) => `
+                <div class="card-stack">
+                  <div class="small muted" style="font-weight:600">${escapeHtml(cat.name)}</div>
+                  <div class="clean-list-card">${renderSupplyRowsHtml(secItems, isWeeklyGroup)}</div>
+                </div>
+              `
+            )
+            .join('')}
         </div>
       `
       : '';
 
-  const fruitCheckRowHtml = floor.hasFruitCheck
-    ? `
-      <button type="button" class="check-row${fruitDone ? ' is-checked' : ''}" data-fruit-check="${escapeHtml(floor.id)}">
-        <span class="check-box" aria-hidden="true">${fruitDone ? '✓' : ''}</span>
-        <div class="check-body">
-          <div class="check-title">Weekly fruit check</div>
-          <div class="small muted">Last checked: ${escapeHtml(cleaningEntry?.lastFruitAt ? formatLocalDateTime(cleaningEntry.lastFruitAt, now) : 'Never')}</div>
+    specialEspressoCardHtml = `
+      <section class="card card-stack espresso-schedule-card" data-testid="espresso-schedule-card">
+        <div class="espresso-schedule-head">
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <strong style="font-size:0.96rem">${isWeeklyGroup ? 'Espresso & Powders • Weekly' : 'Espresso & Powders • Last run'}</strong>
+              ${headerPillHtml}
+            </div>
+            <div class="small muted" style="margin-top:3px">
+              ${
+                isWeeklyGroup
+                  ? 'Bigger containers — week concludes Fri 3 PM'
+                  : 'Checked on Last run (12:00 PM)'
+              }
+            </div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-compact" data-toggle-espresso-card="${escapeHtml(floor.id)}">
+            ${isExpanded ? 'Hide' : `Open (${espressoTotalCount})`}
+          </button>
         </div>
-        <span class="pill ${fruitDone ? 'pill-green' : 'pill-orange'}">${fruitDone ? 'Done' : 'This week'}</span>
-      </button>
-    `
-    : '';
-
-  const weeklyCleanRowHtml = showFloorWeekly
-    ? `
-      <button type="button" class="check-row${weeklyDone ? ' is-checked' : ''}" data-weekly-floor="${escapeHtml(floor.id)}">
-        <span class="check-box" aria-hidden="true">${weeklyDone ? '✓' : ''}</span>
-        <div class="check-body">
-          <div class="check-title">Weekly deep clean</div>
-          <div class="small muted">Last done: ${escapeHtml(cleaningEntry?.lastWeeklyAt ? formatLocalDateTime(cleaningEntry.lastWeeklyAt, now) : 'Never')}</div>
-        </div>
-        <span class="pill ${weeklyDone ? 'pill-green' : 'pill-gray'}">${weeklyDone ? 'Done' : 'To do'}</span>
-      </button>
-    `
-    : '';
-
-  const showCleaningCard =
-    activeFilter === 'all' ||
-    activeFilter === 'cleaning' ||
-    (activeFilter === 'needs' && pendingCleanCount > 0);
-
-  const cleaningSectionHtml = showCleaningCard
-    ? `
-      <section class="card card-stack" id="floor-cleaning-section">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div style="font-weight:800;font-size:1rem">Cleaning &amp; Fruit</div>
-          <span class="pill ${pendingCleanCount === 0 ? 'pill-green' : 'pill-gray'}">${
-            pendingCleanCount === 0 ? 'All done ✓' : `${pendingCleanCount} to do`
-          }</span>
-        </div>
-        ${morningCleanRowHtml}
-        ${finishingCleanRowHtml}
-        ${fruitCheckRowHtml}
-        ${weeklyCleanRowHtml}
-        ${cleanTimerRowHtml}
+        ${bodySectionsHtml}
       </section>
-    `
-    : '';
+    `;
+  }
+
+  let categoriesHtml = regularSections.join('') + flaggedEspressoHtml + specialEspressoCardHtml;
+  if (!milkGridSectionHtml && !categoriesHtml) {
+    categoriesHtml =
+      activeFilter === 'needs'
+        ? `<div class="banner banner-green"><div class="banner-title">Everything checked!</div><div class="small">All items for this run on this floor are handled.</div></div>`
+        : `<div class="card">No items enabled on this floor yet.</div>`;
+  }
 
   const notesLastEdited = floor.notesUpdatedAt
     ? `Last edited: ${formatLocalDateTime(floor.notesUpdatedAt, now)}`
@@ -1975,7 +1893,7 @@ export function renderFloorDetailScreen({
     ? 'Preloaded note'
     : 'Not edited yet';
 
-  const pauseBtnLabel = nextFloor ? `Pause → Next` : 'Pause Floor';
+  const pauseBtnLabel = nextFloor ? 'Pause → Next' : 'Pause Floor';
   const finishBtnLabel = nextFloor
     ? `Finish → ${formatLocationTitle(nextFloor).replace(/^Floor /, 'F')}`
     : 'Finish Floor ✓';
@@ -1987,14 +1905,13 @@ export function renderFloorDetailScreen({
     headerActionHtml: `<button type="button" class="btn btn-secondary btn-compact" id="btn-floor-tools" aria-label="Floor options">•••</button>`,
     html: `
       ${after3BannerHtml}
-      ${timersBannerHtml}
       ${pinnedNoteHtml}
       ${filterBarHtml}
+      ${fruitCheckBannerHtml}
 
       ${milkGridSectionHtml}
       ${remindersSectionHtml}
       ${categoriesHtml}
-      ${cleaningSectionHtml}
 
       <div class="route-action-bar">
         <button type="button" class="btn btn-secondary" id="btn-pause-next-floor">${escapeHtml(pauseBtnLabel)}</button>
@@ -2023,60 +1940,57 @@ export function renderFloorDetailScreen({
         }
       };
 
-      const toolsBtn = document.getElementById('btn-floor-tools');
-      if (toolsBtn) {
-        toolsBtn.addEventListener('click', () => {
-          openModal({
-            title: `${formatLocationTitle(floor)} Options`,
-            bodyHtml: `
-              <div class="card-stack">
-                ${renderRunSwitcherHtml(activeRun)}
-                <button type="button" class="btn btn-secondary btn-block" id="ft-fill-all">Check &amp; Fill All Items</button>
-                <button type="button" class="btn btn-secondary btn-block" id="ft-mark-checked">Mark Floor Checked Now</button>
-                <button type="button" class="btn btn-secondary btn-block" id="ft-floor-info">Edit Floor &amp; Enabled Items ›</button>
-              </div>
-            `,
-            onMount(modalRoot, close) {
-              modalRoot.querySelectorAll('[data-select-run]').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                  close();
-                  setActiveRun(btn.dataset.selectRun);
-                });
-              });
-              modalRoot.querySelector('#ft-fill-all').addEventListener('click', async () => {
+      document.getElementById('btn-floor-tools')?.addEventListener('click', () => {
+        openModal({
+          title: `${formatLocationTitle(floor)} Options`,
+          bodyHtml: `
+            <div class="card-stack">
+              ${renderRunSwitcherHtml(activeRun)}
+              <button type="button" class="btn btn-secondary btn-block" id="ft-fill-all">Check &amp; Fill All Items</button>
+              <button type="button" class="btn btn-secondary btn-block" id="ft-mark-checked">Mark Floor Checked Now</button>
+              <button type="button" class="btn btn-secondary btn-block" id="ft-floor-info">Edit Floor &amp; Enabled Items ›</button>
+            </div>
+          `,
+          onMount(modalRoot, close) {
+            modalRoot.querySelectorAll('[data-select-run]').forEach((btn) => {
+              btn.addEventListener('click', () => {
                 close();
-                const ok = await confirmAction({
-                  title: 'Fill & check everything?',
-                  message: `Mark supplies checked and set milks on ${formatLocationTitle(floor)} to target?`,
-                  confirmLabel: 'Confirm',
-                  cancelLabel: 'Cancel',
-                  dangerous: false,
-                });
-                if (!ok) return;
-                const nowClick = new Date();
-                fillAllLocationItemsToTarget(state, floor.id, nowClick);
-                touchFloorInProgress(state, floor.id, activeRun, nowClick);
-                await commit();
-                showToast('Floor filled & checked');
-                rerender();
+                setActiveRun(btn.dataset.selectRun);
               });
-              modalRoot.querySelector('#ft-mark-checked').addEventListener('click', async () => {
-                const nowClick = new Date();
-                markLocationChecked(state, floor.id, nowClick);
-                touchFloorInProgress(state, floor.id, activeRun, nowClick);
-                await commit();
-                close();
-                showToast(`${formatLocationTitle(floor)} marked checked`);
-                rerender();
+            });
+            modalRoot.querySelector('#ft-fill-all').addEventListener('click', async () => {
+              close();
+              const ok = await confirmAction({
+                title: 'Fill & check everything?',
+                message: `Mark supplies checked and set milks on ${formatLocationTitle(floor)} to target?`,
+                confirmLabel: 'Confirm',
+                cancelLabel: 'Cancel',
+                dangerous: false,
               });
-              modalRoot.querySelector('#ft-floor-info').addEventListener('click', () => {
-                close();
-                navigate(`settings-floor:${floor.id}`);
-              });
-            },
-          });
+              if (!ok) return;
+              const nowClick = new Date();
+              fillAllLocationItemsToTarget(state, floor.id, nowClick);
+              touchFloorInProgress(state, floor.id, activeRun, nowClick);
+              await commit();
+              showToast('Floor filled & checked');
+              rerender();
+            });
+            modalRoot.querySelector('#ft-mark-checked').addEventListener('click', async () => {
+              const nowClick = new Date();
+              markLocationChecked(state, floor.id, nowClick);
+              touchFloorInProgress(state, floor.id, activeRun, nowClick);
+              await commit();
+              close();
+              showToast(`${formatLocationTitle(floor)} marked checked`);
+              rerender();
+            });
+            modalRoot.querySelector('#ft-floor-info').addEventListener('click', () => {
+              close();
+              navigate(`settings-floor:${floor.id}`);
+            });
+          },
         });
-      }
+      });
 
       root.querySelectorAll('[data-floor-filter]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -2085,16 +1999,68 @@ export function renderFloorDetailScreen({
         });
       });
 
-      const floorQInput = root.querySelector('#floor-qlog-input');
-      root.querySelector('#floor-quick-log-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        await submitQuickLogWithConfirm({
-          state,
-          rawText: floorQInput.value,
-          defaultLocationId: floor.id,
-          commit,
-          rerender,
+      root.querySelectorAll('[data-fruit-check]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const nowClick = new Date();
+          toggleFruitCheck(state, btn.dataset.fruitCheck, nowClick);
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
         });
+      });
+
+      root.querySelectorAll('[data-check-all-items]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const itemIds = btn.dataset.checkAllItems.split(',').filter(Boolean);
+          const label = btn.dataset.checkAllLabel || 'Items';
+          const nowClick = new Date();
+          const { updatedIds, undoSnapshot } = checkAllCategoryItems(
+            state,
+            floor.id,
+            null,
+            nowClick,
+            { itemIds }
+          );
+          if (!updatedIds.length) return;
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+          showToastWithAction(
+            `Checked ${updatedIds.length} in ${label}`,
+            'Undo',
+            async () => {
+              undoBatchAction(state, undoSnapshot);
+              await commit();
+              rerender();
+              window.scrollTo(0, scrollY);
+              showToast('Undone');
+            }
+          );
+        });
+      });
+
+      root.querySelector('#btn-check-all-reminders')?.addEventListener('click', async () => {
+        const scrollY = window.scrollY;
+        const { updatedIds, undoSnapshot } = markAllRemindersDone(state, floor.id, new Date());
+        if (!updatedIds.length) return;
+        await commit();
+        rerender();
+        window.scrollTo(0, scrollY);
+        showToastWithAction(
+          `Marked ${updatedIds.length} reminders done`,
+          'Undo',
+          async () => {
+            undoBatchAction(state, undoSnapshot);
+            await commit();
+            rerender();
+            window.scrollTo(0, scrollY);
+            showToast('Undone');
+          }
+        );
       });
 
       root.querySelectorAll('[data-open-milk]').forEach((btn) => {
@@ -2106,7 +2072,6 @@ export function renderFloorDetailScreen({
         });
       });
 
-      // Checklist 1-tap toggle & priority menu
       root.querySelectorAll('[data-toggle-supply]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
@@ -2139,29 +2104,9 @@ export function renderFloorDetailScreen({
         });
       });
 
-      const weeklyBtn = root.querySelector('#btn-check-weekly-espresso');
-      if (weeklyBtn) {
-        weeklyBtn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const nowClick = new Date();
-          const updated = checkAllWeeklyEspressoSupplies(state, floor.id, nowClick);
-          touchFloorInProgress(state, floor.id, activeRun, nowClick);
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-          if (updated.length > 0) {
-            showToast(`Marked ${updated.length} espresso & powder items good this week`);
-          }
-        });
-      }
-
-      // Reminders CRUD
-      const addRemBtn = root.querySelector('#btn-add-reminder');
-      if (addRemBtn) {
-        addRemBtn.addEventListener('click', () => {
-          openAddReminderModal({ state, floor, commit, rerender });
-        });
-      }
+      root.querySelector('#btn-add-reminder')?.addEventListener('click', () => {
+        openAddReminderModal({ state, floor, commit, rerender });
+      });
       root.querySelectorAll('[data-rem-done]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
@@ -2257,64 +2202,6 @@ export function renderFloorDetailScreen({
         });
       });
 
-      // Generic floor cleaning & fruit controls
-      root.querySelectorAll('[data-morning-clean]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const nowClick = new Date();
-          toggleMorningClean(state, btn.dataset.morningClean, nowClick);
-          touchFloorInProgress(state, floor.id, activeRun, nowClick);
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-      root.querySelectorAll('[data-finishing-clean]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const nowClick = new Date();
-          toggleFinishingClean(state, btn.dataset.finishingClean, nowClick);
-          touchFloorInProgress(state, floor.id, activeRun, nowClick);
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-      root.querySelectorAll('[data-fruit-check]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const nowClick = new Date();
-          toggleFruitCheck(state, btn.dataset.fruitCheck, nowClick);
-          touchFloorInProgress(state, floor.id, activeRun, nowClick);
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-      root.querySelectorAll('[data-weekly-floor]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const nowClick = new Date();
-          toggleWeeklyClean(state, btn.dataset.weeklyFloor, nowClick);
-          touchFloorInProgress(state, floor.id, activeRun, nowClick);
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-      root.querySelectorAll('[data-start-floor-timer]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const timer = startFloorCleanTimer(state, btn.dataset.startFloorTimer, activeRun, new Date());
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-          if (timer) {
-            showToast(`Timer started • Ready at ${timer.readyTimeLabel} — tap Pause to walk other floors`);
-          }
-        });
-      });
-
       const notesBox = root.querySelector('#floor-notes-box');
       const notesLabel = root.querySelector('#floor-notes-updated');
       let notesTimer = null;
@@ -2345,6 +2232,8 @@ export function renderFloorDetailScreen({
 
 /**
  * Screen 4: Alerts
+ * Exact hierarchy: Expired -> Needed now -> Out of milk (plum) -> Expiring soon (incl. weekend)
+ * -> Needed next run -> Low milk -> Can wait. Every actionable row has Priority control.
  */
 export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
   const alerts = computeAlerts(state, now);
@@ -2361,29 +2250,56 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
       html: `
         <div class="banner banner-green">
           <div class="banner-title">No alerts right now</div>
-          <div class="small">All checked items, milk dates, and reminders look good.</div>
+          <div class="small">All checked items, milk dates, and reminders look clear.</div>
         </div>
       `,
       bind() {},
     };
   }
 
-  const renderGroup = (title, items, variantClass, stripeClass, getTitle, renderLine) => {
+  const priorityTargets = new Map();
+  let targetCounter = 0;
+  const regTarget = (target) => {
+    const id = `t${++targetCounter}`;
+    priorityTargets.set(id, target);
+    return id;
+  };
+
+  const photoTargets = new Map();
+  let photoCounter = 0;
+  const regPhoto = (data) => {
+    const id = `p${++photoCounter}`;
+    photoTargets.set(id, data);
+    return id;
+  };
+
+  const renderGroup = (title, items, variantClass, stripeClass, getRow) => {
     if (!items.length) return '';
     return `
-      <section class="card-stack">
+      <section class="card-stack" data-alert-section="${escapeHtml(title)}">
         <h3 class="section-heading">${escapeHtml(title)} (${items.length})</h3>
         ${items
-          .map((alert) => {
-            const line = renderLine(alert);
+          .map((item) => {
+            const row = getRow(item);
             return `
-              <button type="button" class="list-row-btn ${variantClass} ${stripeClass}" data-jump-floor="${escapeHtml(alert.location.id)}">
-                <div class="list-row-main">
-                  <div class="list-row-title">${escapeHtml(getTitle(alert))}</div>
-                  <div class="small">${escapeHtml(line)}</div>
-                </div>
-                <span aria-hidden="true" style="font-size:1.3rem;font-weight:700">›</span>
-              </button>
+              <div class="alert-card-row">
+                <button type="button" class="list-row-btn ${variantClass} ${stripeClass}" style="flex:1;min-width:0" data-jump-floor="${escapeHtml(row.locationId)}">
+                  <div class="list-row-main">
+                    <div class="list-row-title">${escapeHtml(row.title)}</div>
+                    <div class="small">${escapeHtml(row.sub)}</div>
+                  </div>
+                </button>
+                ${
+                  row.photoTargetId
+                    ? `<button type="button" class="btn btn-secondary btn-compact" data-view-alert-photo="${escapeHtml(row.photoTargetId)}">Photo</button>`
+                    : ''
+                }
+                ${
+                  row.priorityTargetId
+                    ? `<button type="button" class="btn btn-secondary btn-compact alert-prio-btn" data-change-priority="${escapeHtml(row.priorityTargetId)}">Priority</button>`
+                    : ''
+                }
+              </div>
             `;
           })
           .join('')}
@@ -2391,130 +2307,189 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
     `;
   };
 
-  // Tier 1: RED (Expired, Out of Milk, Needed Now Supplies & Reminders)
+  const mapChecklistOrRemEntry = (a, fallbackLabel) => {
+    if (a.type === 'milk_priority') {
+      const tid = regTarget({
+        kind: 'milk',
+        locationId: a.location.id,
+        itemId: a.item.id,
+        milkStatus: a.milkStatus,
+        currentPriority: a.priority,
+        title: a.item.name,
+      });
+      return {
+        locationId: a.location.id,
+        title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+        sub: `${a.milkStatus === 'out' ? 'Out of milk (0)' : `Low milk (${formatAmount(a.entry.activeCount, 'count')})`} • ${fallbackLabel}`,
+        priorityTargetId: tid,
+      };
+    }
+    if (a.reminder) {
+      const tid = regTarget({
+        kind: 'reminder',
+        locationId: a.location.id,
+        reminderId: a.reminder.id,
+        currentPriority: a.reminder.priority,
+        title: a.reminder.text,
+      });
+      return {
+        locationId: a.location.id,
+        title: `${formatLocationTitle(a.location)} — ${a.reminder.text}`,
+        sub: `Reminder • ${fallbackLabel}`,
+        priorityTargetId: tid,
+      };
+    }
+    const tid = regTarget({
+      kind: 'supply',
+      locationId: a.location.id,
+      itemId: a.item.id,
+      currentPriority: a.priority,
+      title: a.item.name,
+    });
+    return {
+      locationId: a.location.id,
+      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+      sub: `Supply • ${fallbackLabel}`,
+      priorityTargetId: tid,
+    };
+  };
+
+  // 1. Expired (most critical — crimson)
   const expiredHtml = renderGroup(
     'Expired',
     alerts.expired,
-    'banner-red',
+    'banner-expired',
     'status-stripe-red',
-    (a) => `${formatLocationTitle(a.location)} — ${a.item.name}`,
-    (a) =>
-      [formatLocalDate(a.expiration.date), a.label, a.expiration.fullness || null, a.expiration.qty ? `Qty ${a.expiration.qty}` : null]
-        .filter(Boolean)
-        .join(' • ')
-  );
-
-  const outHtml = renderGroup(
-    'Out of Milk (0)',
-    alerts.out,
-    'banner-red',
-    'status-stripe-red',
-    (a) => `${formatLocationTitle(a.location)} — ${a.item.name}`,
-    (a) => `Active: 0 / Target ${formatAmount(a.entry.activeTarget, 'count')} ${a.item.unit || ''}`.trim()
-  );
-
-  const nowChecklistAndRem = [
-    ...(alerts.checklistNow || []).map((a) => ({
-      location: a.location,
+    (a) => ({
+      locationId: a.location.id,
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-      sub: 'Supply flagged: Needed now',
-    })),
-    ...(alerts.remindersNow || []).map((a) => ({
-      location: a.location,
-      title: `${formatLocationTitle(a.location)} — ${a.reminder.text}`,
-      sub: 'Floor reminder: Needed now',
-    })),
-  ];
+      sub: [
+        formatLocalDate(a.expiration.date),
+        a.label,
+        a.expiration.fullness || null,
+        a.expiration.qty ? `Qty ${a.expiration.qty}` : null,
+      ]
+        .filter(Boolean)
+        .join(' • '),
+      photoTargetId: a.expiration?.photoDataUrl
+        ? regPhoto({
+            title: `${a.item.name} Date Photo`,
+            url: a.expiration.photoDataUrl,
+            sub: `${formatLocationTitle(a.location)} • ${formatLocalDate(a.expiration.date)}`,
+          })
+        : '',
+    })
+  );
 
+  // 2. Needed Now (coral-red)
+  const nowEntries = [...(alerts.checklistNow || []), ...(alerts.remindersNow || [])];
   const neededNowHtml = renderGroup(
     'Needed Now',
-    nowChecklistAndRem,
-    'banner-red',
-    'status-stripe-red',
-    (a) => a.title,
-    (a) => a.sub
+    nowEntries,
+    'banner-now',
+    'status-stripe-now',
+    (a) => mapChecklistOrRemEntry(a, 'Needed now')
   );
 
-  // Tier 2: ORANGE (Expiring Soon, Low Milk + Skip 1d, Next Run Supplies & Reminders)
-  const soonHtml = renderGroup(
-    `Expiring Soon (within ${state.settings.expiringSoonDays} days)`,
-    alerts.expiringSoon,
-    'banner-orange',
-    'status-stripe-orange',
-    (a) => `${formatLocationTitle(a.location)} — ${a.item.name}`,
-    (a) =>
-      [formatLocalDate(a.expiration.date), a.label, a.expiration.fullness || null, a.expiration.qty ? `Qty ${a.expiration.qty}` : null]
-        .filter(Boolean)
-        .join(' • ')
-  );
-
-  const lowHtml = alerts.low.length
-    ? `
-      <section class="card-stack">
-        <h3 class="section-heading">Low Milk (${alerts.low.length})</h3>
-        ${alerts.low
-          .map((a) => {
-            const line = `${formatAmount(a.entry.activeCount, 'count')} / Target ${formatAmount(a.entry.activeTarget, 'count')} (Low ≤ ${formatAmount(a.entry.activeLowAt, 'count')})`;
-            return `
-              <div style="display:flex;align-items:stretch;gap:8px">
-                <button type="button" class="list-row-btn banner-orange status-stripe-orange" style="flex:1;min-width:0" data-jump-floor="${escapeHtml(a.location.id)}">
-                  <div class="list-row-main">
-                    <div class="list-row-title">${escapeHtml(formatLocationTitle(a.location))} — ${escapeHtml(a.item.name)}</div>
-                    <div class="small">${escapeHtml(line)}</div>
-                  </div>
-                </button>
-                <button type="button" class="btn btn-secondary btn-compact" data-snooze-alert="${escapeHtml(a.location.id)}::${escapeHtml(a.item.id)}">Skip 1d</button>
-              </div>
-            `;
-          })
-          .join('')}
-      </section>
-    `
-    : '';
-
-  const nextChecklistAndRem = [
-    ...(alerts.checklistNext || []).map((a) => ({
-      location: a.location,
+  // 3. Out of Milk — DISTINCT muted plum color
+  const outHtml = renderGroup(
+    'Out of Milk',
+    alerts.out,
+    'banner-plum',
+    'status-stripe-plum',
+    (a) => ({
+      locationId: a.location.id,
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-      sub: 'Supply flagged: Needed next run',
-    })),
-    ...(alerts.remindersNext || []).map((a) => ({
-      location: a.location,
-      title: `${formatLocationTitle(a.location)} — ${a.reminder.text}`,
-      sub: 'Floor reminder: Needed next run',
-    })),
-  ];
+      sub: `Active: 0 / Target ${formatAmount(a.entry.activeTarget, 'count')} ${a.item.unit || ''}`.trim(),
+      priorityTargetId: regTarget({
+        kind: 'milk',
+        locationId: a.location.id,
+        itemId: a.item.id,
+        milkStatus: 'out',
+        currentPriority: a.entry.milkAlertPriority,
+        title: a.item.name,
+      }),
+    })
+  );
 
+  // 4. Expiring Soon (incl. weekend Sat/Sun milk on Fridays)
+  const soonHtml = renderGroup(
+    `Expiring Soon (${state.settings.expiringSoonDays}d + weekend)`,
+    alerts.expiringSoon,
+    'banner-next',
+    'status-stripe-orange',
+    (a) => ({
+      locationId: a.location.id,
+      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+      sub: [
+        formatLocalDate(a.expiration.date),
+        a.label,
+        a.expiration.fullness || null,
+        a.expiration.qty ? `Qty ${a.expiration.qty}` : null,
+      ]
+        .filter(Boolean)
+        .join(' • '),
+      photoTargetId: a.expiration?.photoDataUrl
+        ? regPhoto({
+            title: `${a.item.name} Date Photo`,
+            url: a.expiration.photoDataUrl,
+            sub: `${formatLocationTitle(a.location)} • ${formatLocalDate(a.expiration.date)}`,
+          })
+        : '',
+    })
+  );
+
+  // 5. Needed Next Run
+  const nextEntries = [...(alerts.checklistNext || []), ...(alerts.remindersNext || [])];
   const neededNextHtml = renderGroup(
     'Needed Next Run',
-    nextChecklistAndRem,
-    'banner-orange',
+    nextEntries,
+    'banner-next',
     'status-stripe-orange',
-    (a) => a.title,
-    (a) => a.sub
+    (a) => mapChecklistOrRemEntry(a, 'Needed next run')
   );
 
-  // Tier 3: BLUE (Can Wait)
-  const waitItems = [
-    ...(alerts.checklistWait || []).map((a) => ({
-      location: a.location,
+  // 6. Low Milk (ochre/honey)
+  const lowHtml = renderGroup(
+    'Low Milk',
+    alerts.low,
+    'banner-low',
+    'status-stripe-low',
+    (a) => ({
+      locationId: a.location.id,
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-      sub: 'Can wait',
-    })),
-    ...(alerts.remindersWait || []).map((a) => ({
-      location: a.location,
-      title: `${formatLocationTitle(a.location)} — ${a.reminder.text}`,
-      sub: 'Reminder • Can wait',
-    })),
-  ];
+      sub: `${formatAmount(a.entry.activeCount, 'count')} / Target ${formatAmount(a.entry.activeTarget, 'count')}`,
+      priorityTargetId: regTarget({
+        kind: 'milk',
+        locationId: a.location.id,
+        itemId: a.item.id,
+        milkStatus: 'low',
+        currentPriority: a.entry.milkAlertPriority,
+        title: a.item.name,
+      }),
+    })
+  );
 
+  // 7. Can Wait (slate blue — auto-promotes to Needed next run after 1 day)
+  const waitEntries = [...(alerts.checklistWait || []), ...(alerts.remindersWait || [])];
   const waitHtml = renderGroup(
     'Can Wait',
-    waitItems,
+    waitEntries,
     'banner-info',
     'status-stripe-blue',
-    (a) => a.title,
-    (a) => a.sub
+    (a) => mapChecklistOrRemEntry(a, 'Can wait (moves up after 1 day)')
+  );
+
+  const reserveHtml = renderGroup(
+    'Reserve Low / Empty',
+    alerts.reserveLow,
+    'banner-next',
+    'status-stripe-orange',
+    (a) => ({
+      locationId: a.location.id,
+      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+      sub: `Floor reserve: ${formatAmount(a.entry.reserveCount, 'count')} / Target ${formatAmount(a.entry.reserveTarget, 'count')}`,
+    })
   );
 
   const snoozedHtml = alerts.snoozed.length
@@ -2522,30 +2497,23 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
       <section class="card-stack">
         <h3 class="section-heading">Skipped Until Tomorrow (${alerts.snoozed.length})</h3>
         ${alerts.snoozed
-          .map((a) => `
-            <div style="display:flex;align-items:stretch;gap:8px">
-              <button type="button" class="list-row-btn status-stripe-gray" style="flex:1;min-width:0" data-jump-floor="${escapeHtml(a.location.id)}">
-                <div class="list-row-main">
-                  <div class="list-row-title">${escapeHtml(formatLocationTitle(a.location))} — ${escapeHtml(a.item.name)}</div>
-                  <div class="small muted">${escapeHtml(formatAmount(a.entry.activeCount, a.item.trackMode))} • Skipped until next day</div>
-                </div>
-              </button>
-              <button type="button" class="btn btn-secondary btn-compact" data-unsnooze-alert="${escapeHtml(a.location.id)}::${escapeHtml(a.item.id)}">Show</button>
-            </div>
-          `)
+          .map(
+            (a) => `
+              <div class="alert-card-row">
+                <button type="button" class="list-row-btn status-stripe-gray" style="flex:1;min-width:0" data-jump-floor="${escapeHtml(a.location.id)}">
+                  <div class="list-row-main">
+                    <div class="list-row-title">${escapeHtml(formatLocationTitle(a.location))} — ${escapeHtml(a.item.name)}</div>
+                    <div class="small muted">${escapeHtml(formatAmount(a.entry.activeCount, a.item.trackMode))} • Skipped until next day</div>
+                  </div>
+                </button>
+                <button type="button" class="btn btn-secondary btn-compact" data-unsnooze-alert="${escapeHtml(a.location.id)}::${escapeHtml(a.item.id)}">Show</button>
+              </div>
+            `
+          )
           .join('')}
       </section>
     `
     : '';
-
-  const reserveHtml = renderGroup(
-    'Reserve Low / Empty (Separate from Active)',
-    alerts.reserveLow,
-    'banner-orange',
-    'status-stripe-orange',
-    (a) => `${formatLocationTitle(a.location)} — ${a.item.name}`,
-    (a) => `Floor reserve: ${formatAmount(a.entry.reserveCount, 'count')} / Target ${formatAmount(a.entry.reserveTarget, 'count')}`
-  );
 
   const activeEmptyHtml =
     alerts.totalCount === 0
@@ -2555,18 +2523,21 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
   return {
     title: 'Alerts',
     subtitle: `${alerts.totalCount} active${alerts.waitCount ? ` • ${alerts.waitCount} can wait` : ''}`,
-    html: `${activeEmptyHtml}${expiredHtml}${outHtml}${neededNowHtml}${soonHtml}${lowHtml}${neededNextHtml}${waitHtml}${reserveHtml}${snoozedHtml}`,
+    html: `${activeEmptyHtml}${expiredHtml}${neededNowHtml}${outHtml}${soonHtml}${neededNextHtml}${lowHtml}${waitHtml}${reserveHtml}${snoozedHtml}`,
     bind(root) {
       root.querySelectorAll('[data-jump-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.jumpFloor}`));
       });
-      root.querySelectorAll('[data-snooze-alert]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const [locId, itemId] = btn.dataset.snoozeAlert.split('::');
-          snoozeLowAlertUntilNextDay(state, locId, itemId, new Date());
-          await commit();
-          showToast('Skipped alert until next day');
-          rerender();
+      root.querySelectorAll('[data-change-priority]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = priorityTargets.get(btn.dataset.changePriority);
+          if (target) openAlertPriorityModal({ state, target, commit, rerender });
+        });
+      });
+      root.querySelectorAll('[data-view-alert-photo]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const p = photoTargets.get(btn.dataset.viewAlertPhoto);
+          if (p) openPhotoPreviewModal(p.title, p.url, p.sub);
         });
       });
       root.querySelectorAll('[data-unsnooze-alert]').forEach((btn) => {
@@ -2583,193 +2554,152 @@ export function renderAlertsScreen({ state, now, navigate, commit, rerender }) {
 }
 
 /**
- * Screen 5: Bring List (Aligned to Morning 6:30 AM, Finishing 12:00 PM, Friday reserve + 1-tap Delivered)
+ * Screen 5: Bring List ("What to bring" -> "Packing checklist" card matching reference #2)
+ * Default ON: Needed now + Needed next run. Optional 1-tap toggle pills for everything else.
  */
 export function renderBringScreen({ state, now, navigate, commit, rerender }) {
-  const bring = computeBringList(state, now);
+  const bring = computeBringList(state, now, bringFilterState);
 
-  const fridayNoteHtml = !bring.showFridayReserve
-    ? `<div class="card small muted"><strong>Friday reserve refill</strong> shows here on Fridays (or anytime if you turn it on in Settings).</div>`
-    : '';
-
-  const canWaitHtml =
-    bring.canWaitLines && bring.canWaitLines.length
-      ? `
-        <section class="card card-stack banner-info">
-          <h3 class="section-heading" style="margin-top:0">Can Wait (${bring.canWaitLines.length})</h3>
-          ${bring.canWaitLines
-            .map(
-              (w) => `
-                <button type="button" class="list-row-btn status-stripe-blue" data-jump-floor="${escapeHtml(w.location.id)}">
-                  <div class="list-row-main">
-                    <div class="list-row-title">${escapeHtml(formatLocationTitle(w.location))} — ${escapeHtml(w.isReminder ? w.reminder.text : w.item.name)}</div>
-                    <div class="small muted">Flagged as Can wait</div>
-                  </div>
-                  <span aria-hidden="true" style="font-weight:700">›</span>
-                </button>
-              `
-            )
-            .join('')}
-        </section>
-      `
-      : '';
-
-  if (bring.totalLines === 0) {
-    return {
-      title: 'Bring List',
-      subtitle: 'Built from flagged supplies, milks & reminders',
-      html: `
-        <div class="banner banner-green">
-          <div class="banner-title">Nothing to bring right now</div>
-          <div class="small">Flag supplies, low milks, Always Bring items, or reminders appear here in priority order.</div>
-        </div>
-        ${canWaitHtml}
-        ${fridayNoteHtml}
-      `,
-      bind(root) {
-        root.querySelectorAll('[data-jump-floor]').forEach((btn) => {
-          btn.addEventListener('click', () => navigate(`floor:${btn.dataset.jumpFloor}`));
-        });
-      },
-    };
+  const toggleChips = [
+    { key: 'includeOut', label: 'Out of milk', count: bring.counts.out, tone: 'plum' },
+    { key: 'includeLow', label: 'Low milk', count: bring.counts.low, tone: 'low' },
+    { key: 'includeWait', label: 'Can wait', count: bring.counts.wait, tone: 'wait' },
+    { key: 'includeAlways', label: 'Always bring', count: bring.counts.always, tone: 'gray' },
+  ];
+  if (bring.showFridayReserve) {
+    toggleChips.push({
+      key: 'includeReserve',
+      label: 'Friday reserve',
+      count: bring.counts.reserve,
+      tone: 'next',
+    });
   }
 
-  const groupsHtml = bring.groups
-    .map((group) => {
-      if (group.floors.length === 0) return '';
+  const filterChipsHtml = `
+    <div class="bring-filter-chips" role="group" aria-label="Include extra items">
+      <span class="bring-chip is-locked">Now &amp; Next (${bring.counts.primary})</span>
+      ${toggleChips
+        .map(
+          (chip) => `
+            <button
+              type="button"
+              class="bring-chip${bringFilterState[chip.key] ? ` is-on tone-${chip.tone}` : ''}"
+              data-bring-toggle="${escapeHtml(chip.key)}"
+              aria-pressed="${bringFilterState[chip.key] ? 'true' : 'false'}"
+            >${escapeHtml(chip.label)} (${chip.count})</button>
+          `
+        )
+        .join('')}
+    </div>
+  `;
 
-      const totalsHtml = group.totals.length
-        ? group.totals
-            .map((tot) => {
-              const allPicked = tot.allPickedUp;
-              const checkIcon = allPicked ? '✓' : '';
-              const unit = tot.item.unit ? ` ${tot.item.unit}` : '';
-              const amtLabel = formatAmount(tot.totalFromCart, tot.item.trackMode);
-              return `
-                <button type="button" class="bring-total-btn${allPicked ? ' is-picked' : ''}" data-toggle-keys="${escapeHtml(tot.keys.join(','))}" data-all-picked="${allPicked ? '1' : '0'}">
-                  <span>${escapeHtml(`${amtLabel} ${tot.item.name}`)}<span class="small muted">${escapeHtml(unit)}</span></span>
-                  <span class="check-box" aria-hidden="true">${checkIcon}</span>
+  const lineBadgeHtml = (row) => {
+    if (row.isAlwaysBring) return `<span class="pill pill-gray">Always</span>`;
+    if (row.isReserveRefill) return `<span class="pill pill-next">Reserve</span>`;
+    if (row.status === 'now') return `<span class="pill pill-now">Now</span>`;
+    if (row.status === 'out') return `<span class="pill pill-plum">Out</span>`;
+    if (row.status === 'next') return `<span class="pill pill-next">Next</span>`;
+    if (row.status === 'low') return `<span class="pill pill-low">Low</span>`;
+    if (row.status === 'wait') return `<span class="pill pill-wait">Wait</span>`;
+    return '';
+  };
+
+  const formatLineSub = (row) => {
+    const mode = row.item.trackMode;
+    const unit = row.item.unit ? ` ${row.item.unit}` : '';
+    const floorName = formatLocationTitle(row.location);
+    const cartTag = row.location.needsCart === 'yes' ? ' • Cart' : '';
+    if (row.isReminder) return `${floorName} • Reminder${cartTag}`;
+    if (row.isChecklistSupply) {
+      return row.isAlwaysBring
+        ? `${floorName} • ${formatAmount(row.fromCart, 'count')}${unit}${cartTag}`
+        : `${floorName}${cartTag}`;
+    }
+    if (row.isReserveRefill) {
+      return `${floorName} • ${formatAmount(row.fromCart, mode)}${unit} reserve${cartTag}`;
+    }
+    if (row.fromReserve > 0 && row.fromCart > 0) {
+      return `${floorName} • ${formatAmount(row.fromReserve, mode)} reserve + ${formatAmount(row.fromCart, mode)} cart`;
+    }
+    if (row.fromReserve > 0) {
+      return `${floorName} • ${formatAmount(row.fromReserve, mode)} from reserve`;
+    }
+    return `${floorName} • ${formatAmount(row.fromCart, mode)}${unit}${cartTag}`;
+  };
+
+  const packingBodyHtml =
+    bring.lines.length > 0
+      ? bring.lines
+          .map((row) => {
+            const pickedCls = row.pickedUp ? ' is-picked' : '';
+            const deliverBtnHtml = !row.isAlwaysBring
+              ? `
+                <button
+                  type="button"
+                  class="deliver-mini-btn"
+                  data-deliver-line="${escapeHtml(row.location.id)}::${escapeHtml(row.item.id)}::${row.isReserveRefill ? '1' : '0'}::${row.fromReserve}::${row.isChecklistSupply ? '1' : '0'}::${row.isReminder ? '1' : '0'}"
+                  aria-label="Mark ${escapeHtml(row.item.name)} done on ${escapeHtml(formatLocationTitle(row.location))}"
+                >${row.isReminder ? 'Done' : 'Placed'}</button>
+              `
+              : '';
+            return `
+              <div class="packing-row${pickedCls}">
+                <button type="button" class="packing-check-btn" data-toggle-key="${escapeHtml(row.key)}">
+                  <span class="check-box" aria-hidden="true">${row.pickedUp ? '✓' : ''}</span>
+                  <span class="packing-row-text">
+                    <span class="packing-row-title">
+                      <span>${escapeHtml(row.item.name)}</span>
+                      ${lineBadgeHtml(row)}
+                    </span>
+                    <span class="packing-row-sub">${escapeHtml(formatLineSub(row))}</span>
+                  </span>
                 </button>
-              `;
-            })
-            .join('')
-        : `<div class="small muted">No cart items needed in this run — refills below come from floor reserves.</div>`;
-
-      const floorsHtml = group.floors
-        .map((floorGroup) => {
-          const cartBadge = floorGroup.needsCart
-            ? `<span class="pill pill-info">${ICONS.cart} Cart</span>`
-            : '';
-
-          const rowsHtml = floorGroup.items
-            .map((row) => {
-              const pickedClass = row.pickedUp ? ' is-picked' : '';
-              const mode = row.item.trackMode;
-              const unit = row.item.unit ? ` ${row.item.unit}` : '';
-
-              let statusTag = '';
-              if (row.isAlwaysBring) statusTag = `<span class="pill pill-blue">Always</span>`;
-              else if (row.isReserveRefill) statusTag = `<span class="pill pill-orange">Reserve</span>`;
-              else if (row.status === 'out' || row.status === 'now') {
-                statusTag = `<span class="pill pill-red">${row.status === 'out' ? 'OUT' : 'Needed now'}</span>`;
-              } else {
-                statusTag = `<span class="pill pill-orange">${row.status === 'next' ? 'Next run' : 'LOW'}</span>`;
-              }
-
-              let sourceText = '';
-              if (row.isReminder) {
-                sourceText = `Floor reminder (${row.status === 'now' ? 'Needed now' : 'Next run'})`;
-              } else if (row.isChecklistSupply) {
-                sourceText = row.isAlwaysBring
-                  ? `Bring ${formatAmount(row.fromCart, 'count')}${unit} (Every day)`
-                  : `Restock supply (${row.status === 'now' ? 'Needed now' : 'Needed next run'})`;
-              } else if (row.isAlwaysBring) {
-                sourceText = `Bring ${formatAmount(row.fromCart, 'count')}${unit} from cart`;
-              } else if (row.isReserveRefill) {
-                sourceText = `Bring ${formatAmount(row.fromCart, mode)}${unit} for reserve (${formatAmount(row.reserveCount, mode)} → ${formatAmount(row.reserveTarget, mode)})`;
-              } else if (row.fromReserve > 0 && row.fromCart > 0) {
-                sourceText = `Use ${formatAmount(row.fromReserve, mode)} reserve + ${formatAmount(row.fromCart, mode)} cart`;
-              } else if (row.fromReserve > 0) {
-                sourceText = `Move ${formatAmount(row.fromReserve, mode)} from floor reserve (0 cart)`;
-              } else {
-                sourceText = `Bring ${formatAmount(row.fromCart, mode)}${unit} from cart`;
-              }
-
-              const deliverBtnHtml = !row.isAlwaysBring
-                ? `
-                  <button
-                    type="button"
-                    class="deliver-btn"
-                    data-deliver-line="${escapeHtml(floorGroup.location.id)}::${escapeHtml(row.item.id)}::${row.isReserveRefill ? '1' : '0'}::${row.fromReserve}::${row.isChecklistSupply ? '1' : '0'}::${row.isReminder ? '1' : '0'}"
-                    aria-label="Mark ${escapeHtml(row.item.name)} delivered to ${escapeHtml(formatLocationTitle(floorGroup.location))}"
-                  >${row.isReminder ? 'Done ✓' : row.fromCart === 0 && row.fromReserve > 0 ? 'Moved ✓' : 'Delivered ✓'}</button>
-                `
-                : '';
-
-              return `
-                <div style="display:flex;align-items:stretch;gap:8px">
-                  <button type="button" class="check-row${pickedClass}" style="flex:1;min-width:0" data-toggle-key="${escapeHtml(row.key)}">
-                    <span class="check-box" aria-hidden="true">${row.pickedUp ? '✓' : ''}</span>
-                    <div class="check-body">
-                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                        <span class="check-title">${escapeHtml(row.item.name)}</span>
-                        ${statusTag}
-                      </div>
-                      <div class="small muted">${escapeHtml(sourceText)}</div>
-                    </div>
-                  </button>
-                  ${deliverBtnHtml}
-                </div>
-              `;
-            })
-            .join('');
-
-          return `
-            <div class="card card-stack">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <button type="button" class="btn btn-secondary btn-compact" data-jump-floor="${escapeHtml(floorGroup.location.id)}">
-                  ${escapeHtml(formatLocationTitle(floorGroup.location))} ›
-                </button>
-                ${cartBadge}
+                ${deliverBtnHtml}
               </div>
-              <div class="card-stack">${rowsHtml}</div>
-            </div>
-          `;
-        })
-        .join('');
+            `;
+          })
+          .join('')
+      : `<div class="empty-inline">Nothing flagged for Needed now or Next run. Toggle chips above to include more.</div>`;
 
-      return `
-        <section class="card-stack">
-          <h3 class="section-heading">${escapeHtml(group.label)}</h3>
-          <div class="bring-totals-box">
-            <div class="small" style="font-weight:700">CART TOTALS</div>
-            ${totalsHtml}
-          </div>
-          ${floorsHtml}
-        </section>
-      `;
-    })
-    .join('');
+  const fridayNoteHtml = !bring.showFridayReserve
+    ? `<div class="small muted" style="padding:0 4px">Friday reserve refills appear on Fridays (or anytime in Settings).</div>`
+    : '';
 
   return {
-    title: 'Bring List',
-    subtitle: `${bring.remainingLines} remaining • ${bring.pickedUpLines} on cart`,
+    title: 'Bring',
+    subtitle: '',
     html: `
-      <div class="small muted">Tap an item to check it onto your cart. Tap <strong>Delivered ✓</strong> once placed on a floor to update its count to target.</div>
-      <div class="btn-row">
-        <button type="button" class="btn btn-secondary btn-block" id="btn-clear-picked" ${bring.pickedUpLines === 0 ? 'disabled' : ''}>
-          Clear Checked Items (${bring.pickedUpLines})
-        </button>
-      </div>
-      ${groupsHtml}
-      ${canWaitHtml}
+      <h2 class="page-display-title">What to bring</h2>
+      ${filterChipsHtml}
+
+      <section class="packing-card" data-testid="packing-card">
+        <div class="packing-card-head">
+          <span class="packing-card-title">Packing checklist</span>
+          <span class="packing-card-count">${bring.pickedUpLines} of ${bring.totalLines} packed</span>
+        </div>
+        <div class="packing-list">${packingBodyHtml}</div>
+      </section>
+
+      ${
+        bring.pickedUpLines > 0
+          ? `<button type="button" class="btn btn-secondary btn-block" id="btn-clear-picked">Clear packed checkmarks (${bring.pickedUpLines})</button>`
+          : ''
+      }
       ${fridayNoteHtml}
     `,
     bind(root) {
-      root.querySelector('#btn-clear-picked').addEventListener('click', async () => {
+      root.querySelectorAll('[data-bring-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.bringToggle;
+          bringFilterState[key] = !bringFilterState[key];
+          rerender();
+        });
+      });
+
+      root.querySelector('#btn-clear-picked')?.addEventListener('click', async () => {
         state.bringPickedUp = {};
         await commit();
-        showToast('Cleared picked-up checkmarks');
+        showToast('Cleared packed checkmarks');
         rerender();
       });
 
@@ -2779,21 +2709,6 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
           const key = btn.dataset.toggleKey;
           if (state.bringPickedUp[key]) delete state.bringPickedUp[key];
           else state.bringPickedUp[key] = true;
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-
-      root.querySelectorAll('[data-toggle-keys]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const keys = btn.dataset.toggleKeys.split(',').filter(Boolean);
-          const allPicked = btn.dataset.allPicked === '1';
-          for (const key of keys) {
-            if (allPicked) delete state.bringPickedUp[key];
-            else state.bringPickedUp[key] = true;
-          }
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
@@ -2820,7 +2735,7 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
-          showToastWithAction(remFlag === '1' ? 'Reminder marked done' : 'Floor updated to stocked', 'Undo', async () => {
+          showToastWithAction(remFlag === '1' ? 'Reminder done' : 'Marked placed on floor', 'Undo', async () => {
             if (undoBringLineDelivered(state, snap)) {
               await commit();
               rerender();
@@ -2832,208 +2747,6 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
 
       root.querySelectorAll('[data-jump-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.jumpFloor}`));
-      });
-    },
-  };
-}
-
-/**
- * Screen 6: Cleaning (Simple Morning / Last Run / Fruit Check / Weekly Deep Clean — zero machine names)
- */
-export function renderCleaningScreen({
-  state,
-  now,
-  activeRun = getDefaultRunId(now),
-  setActiveRun = () => {},
-  navigate,
-  commit,
-  rerender,
-}) {
-  const activeFloors = state.locations.filter((loc) => loc.active);
-  const doneCount = activeFloors.filter((loc) => {
-    const entry = state.cleaning[loc.id];
-    return activeRun === 'finishing'
-      ? isFinishingCleanDone(entry, now)
-      : isMorningCleanDone(entry, now);
-  }).length;
-  const showFloorWeekly = shouldShowWeeklyClean(now, state.settings.alwaysShowWeeklyClean);
-
-  const floorSectionsHtml = activeFloors.length
-    ? activeFloors
-        .map((loc) => {
-          const entry = state.cleaning[loc.id];
-          const morningDone = isMorningCleanDone(entry, now);
-          const finishingDone = isFinishingCleanDone(entry, now);
-          const fruitDone = isFruitCheckDone(entry, now);
-          const weeklyDone = isWeeklyCleanDone(entry, now);
-          const floorTimer = getFloorRunningTimers(loc, now, state)[0] || null;
-
-          const morningRow = `
-            <button type="button" class="check-row${morningDone ? ' is-checked' : ''}" data-morning-clean="${escapeHtml(loc.id)}">
-              <span class="check-box" aria-hidden="true">${morningDone ? '✓' : ''}</span>
-              <div class="check-body">
-                <div class="check-title">Morning check &amp; clean (6:30 AM)</div>
-                <div class="small muted">Last done: ${escapeHtml(entry?.lastMorningAt ? formatLocalDateTime(entry.lastMorningAt, now) : 'Never')}</div>
-              </div>
-              <span class="pill ${morningDone ? 'pill-green' : 'pill-gray'}">${morningDone ? 'Done' : 'To do'}</span>
-            </button>
-          `;
-
-          const finishingRow = `
-            <button type="button" class="check-row${finishingDone ? ' is-checked' : ''}" data-finishing-clean="${escapeHtml(loc.id)}">
-              <span class="check-box" aria-hidden="true">${finishingDone ? '✓' : ''}</span>
-              <div class="check-body">
-                <div class="check-title">Last run check &amp; clean (12:00 PM)</div>
-                <div class="small muted">Last done: ${escapeHtml(entry?.lastFinishingAt ? formatLocalDateTime(entry.lastFinishingAt, now) : 'Never')}</div>
-              </div>
-              <span class="pill ${finishingDone ? 'pill-green' : 'pill-gray'}">${finishingDone ? 'Done' : 'To do'}</span>
-            </button>
-          `;
-
-          const fruitRow = loc.hasFruitCheck
-            ? `
-              <button type="button" class="check-row${fruitDone ? ' is-checked' : ''}" data-fruit-check="${escapeHtml(loc.id)}">
-                <span class="check-box" aria-hidden="true">${fruitDone ? '✓' : ''}</span>
-                <div class="check-body">
-                  <div class="check-title">Weekly fruit check</div>
-                  <div class="small muted">Last checked: ${escapeHtml(entry?.lastFruitAt ? formatLocalDateTime(entry.lastFruitAt, now) : 'Never')}</div>
-                </div>
-                <span class="pill ${fruitDone ? 'pill-green' : 'pill-orange'}">${fruitDone ? 'Done' : 'This week'}</span>
-              </button>
-            `
-            : '';
-
-          const weeklyRow = showFloorWeekly
-            ? `
-              <button type="button" class="check-row${weeklyDone ? ' is-checked' : ''}" data-weekly-floor="${escapeHtml(loc.id)}">
-                <span class="check-box" aria-hidden="true">${weeklyDone ? '✓' : ''}</span>
-                <div class="check-body">
-                  <div class="check-title">Weekly deep clean</div>
-                  <div class="small muted">Last done: ${escapeHtml(entry?.lastWeeklyAt ? formatLocalDateTime(entry.lastWeeklyAt, now) : 'Never')}</div>
-                </div>
-                <span class="pill ${weeklyDone ? 'pill-green' : 'pill-gray'}">${weeklyDone ? 'Done' : 'To do'}</span>
-              </button>
-            `
-            : '';
-
-          const timerRow =
-            loc.cleanTimerMinutes > 0
-              ? `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 2px">
-                  <div style="min-width:0;flex:1">
-                    <div style="font-weight:700;font-size:0.94rem">${loc.cleanTimerMinutes}-min clean timer</div>
-                    <div class="small muted">${
-                      floorTimer
-                        ? floorTimer.isReady
-                          ? 'Timer ready — tap Morning or Last run Done above'
-                          : `${floorTimer.remainingMinutes} min left (ready ${floorTimer.readyTimeLabel})`
-                        : 'Optional countdown timer while walking other floors'
-                    }</div>
-                  </div>
-                  ${
-                    floorTimer
-                      ? renderTimerBadgeHtml(floorTimer)
-                      : `<button type="button" class="btn btn-secondary btn-compact" data-start-floor-timer="${escapeHtml(loc.id)}">Start ${loc.cleanTimerMinutes}m</button>`
-                  }
-                </div>
-              `
-              : '';
-
-          return `
-            <section class="card card-stack">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <div style="font-weight:800;font-size:1.08rem">${escapeHtml(formatLocationTitle(loc))}</div>
-                <button type="button" class="btn btn-secondary btn-compact" data-open-floor="${escapeHtml(loc.id)}">Open Floor ›</button>
-              </div>
-              ${morningRow}
-              ${finishingRow}
-              ${fruitRow}
-              ${weeklyRow}
-              ${timerRow}
-            </section>
-          `;
-        })
-        .join('')
-    : `<div class="card">No active floors.</div>`;
-
-  const weeklyNoteHtml = !showFloorWeekly
-    ? `<div class="card small muted">Weekly deep cleans appear on Fridays (or turn on "Show weekly cleaning every day" in Settings). Fruit checks stay visible all week on Floors 27 &amp; 28.</div>`
-    : '';
-
-  return {
-    title: 'Cleaning',
-    subtitle: `${doneCount} of ${activeFloors.length} ${activeRun === 'finishing' ? 'last run' : 'morning'} done`,
-    html: `
-      ${isAfterWorkdayReset(now) ? `<div class="workday-banner">After 3:00 PM Reset • Ready for ${escapeHtml(formatWorkdayHeading(now))}</div>` : ''}
-      ${renderRunSwitcherHtml(activeRun)}
-      <div class="small muted">Daily morning &amp; last run checks reset at 3:00 PM local time to prepare for tomorrow.</div>
-      ${floorSectionsHtml}
-      ${weeklyNoteHtml}
-    `,
-    bind(root) {
-      root.querySelectorAll('[data-select-run]').forEach((btn) => {
-        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
-      });
-
-      root.querySelectorAll('[data-open-floor]').forEach((btn) => {
-        btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
-      });
-
-      root.querySelectorAll('[data-morning-clean]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          toggleMorningClean(state, btn.dataset.morningClean, new Date());
-          touchFloorInProgress(state, btn.dataset.morningClean, activeRun, new Date());
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-
-      root.querySelectorAll('[data-finishing-clean]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          toggleFinishingClean(state, btn.dataset.finishingClean, new Date());
-          touchFloorInProgress(state, btn.dataset.finishingClean, activeRun, new Date());
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-
-      root.querySelectorAll('[data-fruit-check]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          toggleFruitCheck(state, btn.dataset.fruitCheck, new Date());
-          touchFloorInProgress(state, btn.dataset.fruitCheck, activeRun, new Date());
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-
-      root.querySelectorAll('[data-weekly-floor]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          toggleWeeklyClean(state, btn.dataset.weeklyFloor, new Date());
-          touchFloorInProgress(state, btn.dataset.weeklyFloor, activeRun, new Date());
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-        });
-      });
-
-      root.querySelectorAll('[data-start-floor-timer]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const scrollY = window.scrollY;
-          const timer = startFloorCleanTimer(state, btn.dataset.startFloorTimer, activeRun, new Date());
-          await commit();
-          rerender();
-          window.scrollTo(0, scrollY);
-          if (timer) {
-            showToast(`Timer started • Ready at ${timer.readyTimeLabel}`);
-          }
-        });
       });
     },
   };

@@ -1,14 +1,15 @@
 import { getDefaultRunId, getLocalDateString, getWorkdayDateString } from './dates.js';
 import {
+  applyQuickLogCommand,
   computeAlerts,
   computeBringList,
-  getFloorRunningTimers,
+  formatLocationTitle,
   syncWorkdayRollover,
+  undoQuickLogEntry,
 } from './logic.js';
 import {
   renderAlertsScreen,
   renderBringScreen,
-  renderCleaningScreen,
   renderFloorDetailScreen,
   renderFloorsScreen,
   renderHomeScreen,
@@ -28,7 +29,7 @@ import {
   requestPersistentStorage,
   saveAppState,
 } from './storage.js';
-import { escapeHtml, ICONS, showToast } from './ui-helpers.js';
+import { confirmAction, escapeHtml, ICONS, showToast } from './ui-helpers.js';
 
 let appState = null;
 let safetyCopy = null;
@@ -37,6 +38,8 @@ let activeRun = getDefaultRunId(new Date());
 let lastRenderedDateStr = getLocalDateString(new Date());
 let lastRenderedWorkdayStr = getWorkdayDateString(new Date());
 let swRegistration = null;
+let quickDockFeedback = null; // { ok, text, logId?, locationId? }
+let quickDockDraft = '';
 
 function setActiveRun(runId) {
   if (runId !== 'morning' && runId !== 'finishing') return;
@@ -51,6 +54,9 @@ const runtimeStatus = {
 };
 
 function navigate(route) {
+  if (route !== currentRoute) {
+    quickDockFeedback = null;
+  }
   currentRoute = route;
   if (window.location.hash !== `#${route}`) {
     window.location.hash = route;
@@ -82,7 +88,6 @@ function getTabForRoute(route) {
   if (route === 'floors' || route.startsWith('floor:')) return 'floors';
   if (route === 'bring') return 'bring';
   if (route === 'alerts') return 'alerts';
-  if (route === 'cleaning') return 'cleaning';
   if (
     route === 'more' ||
     route === 'contacts' ||
@@ -98,24 +103,26 @@ function renderHeader(screen) {
   const headerEl = document.getElementById('app-header');
   if (!headerEl) return;
 
+  const isTopBrand = currentRoute === 'home' && !screen.backTo;
+  const brandBadgeHtml = isTopBrand
+    ? `<span class="brand-badge" aria-hidden="true">${ICONS.route}</span>`
+    : '';
+
   const backBtnHtml = screen.backTo
-    ? `<button type="button" class="btn-icon" id="header-back-btn" aria-label="Go back">${ICONS.back}</button>`
+    ? `<button type="button" class="btn-icon header-back-btn" id="header-back-btn" aria-label="Go back">${ICONS.back}</button>`
     : '';
 
   const subtitleHtml = screen.subtitle
     ? `<span class="header-subtitle">${escapeHtml(screen.subtitle)}</span>`
     : '';
 
-  const actionHtml =
-    screen.headerActionHtml ||
-    (currentRoute === 'home'
-      ? `<button type="button" class="btn btn-secondary btn-compact" id="header-settings-btn">Settings</button>`
-      : '');
+  const actionHtml = screen.headerActionHtml || '';
 
   headerEl.innerHTML = `
     <div class="header-inner">
       <div class="header-left">
         ${backBtnHtml}
+        ${brandBadgeHtml}
         <div style="min-width:0">
           <h1 class="header-title">${escapeHtml(screen.title)}</h1>
           ${subtitleHtml}
@@ -129,10 +136,145 @@ function renderHeader(screen) {
   if (backBtn && screen.backTo) {
     backBtn.addEventListener('click', () => navigate(screen.backTo));
   }
+}
 
-  const settingsBtn = headerEl.querySelector('#header-settings-btn');
-  if (settingsBtn) {
-    settingsBtn.addEventListener('click', () => navigate('settings'));
+async function handleFloatingQuickLog(rawText) {
+  const activeFloorId = currentRoute.startsWith('floor:')
+    ? currentRoute.slice('floor:'.length)
+    : null;
+
+  const tryApply = async (forceLargeQty) => {
+    const result = applyQuickLogCommand(appState, rawText, new Date(), {
+      defaultLocationId: activeFloorId,
+      forceLargeQty,
+    });
+    if (result.needsConfirm) {
+      const confirmed = await confirmAction({
+        title: 'Double-check number',
+        message: `${result.confirmMessage} Tap Yes if correct, or Cancel to fix it.`,
+        confirmLabel: 'Yes, save it',
+        cancelLabel: 'Edit Note',
+        dangerous: false,
+      });
+      if (!confirmed) return { handled: false };
+      return tryApply(true);
+    }
+    return { handled: true, result };
+  };
+
+  const { handled, result } = await tryApply(false);
+  if (!handled) return;
+
+  if (result.ok) {
+    quickDockDraft = '';
+    quickDockFeedback = {
+      ok: true,
+      text: result.message,
+      logId: result.entry?.id || null,
+      locationId: result.entry?.locationId || null,
+    };
+    await commitState();
+    renderApp();
+  } else {
+    quickDockFeedback = { ok: false, text: result.message };
+    renderQuickLogDock();
+  }
+}
+
+function renderQuickLogDock() {
+  const dockEl = document.getElementById('quick-log-dock');
+  if (!dockEl || !appState) return;
+
+  const activeFloorId = currentRoute.startsWith('floor:')
+    ? currentRoute.slice('floor:'.length)
+    : null;
+  const activeFloor = activeFloorId
+    ? appState.locations.find((l) => l.id === activeFloorId) || null
+    : null;
+
+  const placeholder = activeFloor
+    ? `Quick log for ${activeFloor.name}…`
+    : 'e.g. replaced oat milk June 17 on 17';
+
+  const alreadyOnTarget =
+    quickDockFeedback?.locationId && activeFloorId === quickDockFeedback.locationId;
+
+  const feedbackHtml = quickDockFeedback
+    ? `
+      <div class="quick-dock-reply ${quickDockFeedback.ok ? 'is-ok' : 'is-err'}" data-testid="quick-dock-reply">
+        <span class="quick-dock-reply-text">${escapeHtml(quickDockFeedback.text)}</span>
+        <div class="quick-dock-reply-actions">
+          ${
+            quickDockFeedback.locationId && !alreadyOnTarget
+              ? `<button type="button" class="dock-chip-btn" id="dock-open-floor">Floor ›</button>`
+              : ''
+          }
+          ${
+            quickDockFeedback.ok && quickDockFeedback.logId
+              ? `<button type="button" class="dock-chip-btn" id="dock-undo-btn">Undo</button>`
+              : ''
+          }
+          <button type="button" class="dock-dismiss-btn" id="dock-dismiss-btn" aria-label="Dismiss message">×</button>
+        </div>
+      </div>
+    `
+    : '';
+
+  const prevFocused = document.activeElement?.id === 'quick-dock-input';
+  dockEl.innerHTML = `
+    <div class="quick-dock-inner">
+      ${feedbackHtml}
+      <form id="quick-dock-form" class="quick-dock-form" data-testid="quick-log-dock">
+        <input
+          type="text"
+          id="quick-dock-input"
+          class="quick-dock-input"
+          value="${escapeHtml(quickDockDraft)}"
+          placeholder="${escapeHtml(placeholder)}"
+          aria-label="${escapeHtml(activeFloor ? `Quick log for ${formatLocationTitle(activeFloor)}` : 'Quick log')}"
+          autocomplete="off"
+        >
+        <button type="submit" class="quick-dock-send" id="quick-dock-send" aria-label="Send quick log">${ICONS.send}</button>
+      </form>
+    </div>
+  `;
+
+  const inputEl = dockEl.querySelector('#quick-dock-input');
+  inputEl.addEventListener('input', () => {
+    quickDockDraft = inputEl.value;
+  });
+
+  dockEl.querySelector('#quick-dock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const raw = inputEl.value;
+    await handleFloatingQuickLog(raw);
+  });
+
+  dockEl.querySelector('#dock-dismiss-btn')?.addEventListener('click', () => {
+    quickDockFeedback = null;
+    renderQuickLogDock();
+  });
+
+  dockEl.querySelector('#dock-open-floor')?.addEventListener('click', () => {
+    const locId = quickDockFeedback?.locationId;
+    if (locId) {
+      quickDockFeedback = null;
+      navigate(`floor:${locId}`);
+    }
+  });
+
+  dockEl.querySelector('#dock-undo-btn')?.addEventListener('click', async () => {
+    const logId = quickDockFeedback?.logId;
+    if (logId && undoQuickLogEntry(appState, logId)) {
+      quickDockFeedback = null;
+      await commitState();
+      showToast('Undone');
+      renderApp();
+    }
+  });
+
+  if (prevFocused) {
+    inputEl.focus();
   }
 }
 
@@ -145,12 +287,11 @@ function renderBottomNav(now) {
   const activeTab = getTabForRoute(currentRoute);
 
   const tabs = [
-    { id: 'home', label: 'Home', icon: ICONS.home, badge: 0, badgeClass: '' },
-    { id: 'floors', label: 'Floors', icon: ICONS.floors, badge: 0, badgeClass: '' },
-    { id: 'bring', label: 'Bring', icon: ICONS.bring, badge: bring.remainingLines, badgeClass: 'is-accent' },
-    { id: 'alerts', label: 'Alerts', icon: ICONS.alerts, badge: alerts.totalCount, badgeClass: '' },
-    { id: 'cleaning', label: 'Cleaning', icon: ICONS.clean, badge: 0, badgeClass: '' },
-    { id: 'more', label: 'More', icon: ICONS.more, badge: 0, badgeClass: '' },
+    { id: 'home', label: 'Home', icon: ICONS.home, badge: 0, badgeKind: '' },
+    { id: 'floors', label: 'Floors', icon: ICONS.floors, badge: 0, badgeKind: '' },
+    { id: 'bring', label: 'Bring', icon: ICONS.bring, badge: bring.remainingLines, badgeKind: 'accent' },
+    { id: 'alerts', label: 'Alerts', icon: ICONS.alerts, badge: alerts.totalCount, badgeKind: 'alert' },
+    { id: 'more', label: 'More', icon: ICONS.more, badge: 0, badgeKind: '' },
   ];
 
   navEl.innerHTML = `
@@ -159,7 +300,9 @@ function renderBottomNav(now) {
         .map((tab) => {
           const badgeHtml =
             tab.badge > 0
-              ? `<span class="nav-badge ${tab.badgeClass}">${tab.badge > 99 ? '99+' : tab.badge}</span>`
+              ? tab.badgeKind === 'alert'
+                ? `<span class="nav-alert-pill" aria-label="${tab.badge} alerts">${tab.badge > 99 ? '99+' : tab.badge}</span>`
+                : `<span class="nav-badge is-accent">${tab.badge > 99 ? '99+' : tab.badge}</span>`
               : '';
           return `
             <button type="button" class="nav-btn ${activeTab === tab.id ? 'is-active' : ''}" data-tab="${tab.id}">
@@ -222,7 +365,8 @@ function renderApp() {
   } else if (currentRoute === 'alerts') {
     screen = renderAlertsScreen(context);
   } else if (currentRoute === 'cleaning') {
-    screen = renderCleaningScreen(context);
+    currentRoute = 'home';
+    screen = renderHomeScreen(context);
   } else if (currentRoute === 'more') {
     screen = renderMoreScreen(context);
   } else if (currentRoute === 'contacts') {
@@ -249,6 +393,7 @@ function renderApp() {
   const mainEl = document.getElementById('app-main');
   mainEl.innerHTML = screen.html;
   screen.bind(mainEl);
+  renderQuickLogDock();
   renderBottomNav(now);
 }
 
@@ -324,6 +469,7 @@ async function init() {
   window.addEventListener('hashchange', () => {
     const next = parseRouteFromHash();
     if (next !== currentRoute) {
+      quickDockFeedback = null;
       currentRoute = next;
       renderApp();
       window.scrollTo(0, 0);
@@ -343,16 +489,7 @@ async function init() {
     const now = new Date();
     const nowDateStr = getLocalDateString(now);
     const nowWorkdayStr = getWorkdayDateString(now);
-    const activeTag = document.activeElement?.tagName;
-    const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-    const hasRunningTimers = Boolean(
-      appState?.locations?.some((loc) => loc.active && getFloorRunningTimers(loc, now, appState).length > 0)
-    );
-    if (
-      nowDateStr !== lastRenderedDateStr ||
-      nowWorkdayStr !== lastRenderedWorkdayStr ||
-      (hasRunningTimers && !isTyping)
-    ) {
+    if (nowDateStr !== lastRenderedDateStr || nowWorkdayStr !== lastRenderedWorkdayStr) {
       renderApp();
     }
   }, 30000);

@@ -138,7 +138,9 @@ test('Friday weekly cleaning, Friday machine task, and Friday reserve refill vis
   assert.equal(shouldShowMachineTask(fridayBrewerTask, tue, true), true);
 
   assert.equal(isMachineTaskDone(fridayBrewerTask, fri), true);
-  assert.equal(isMachineTaskDone(fridayBrewerTask, sunBefore3), true);
+  assert.equal(isMachineTaskDone(fridayBrewerTask, localTime(2026, 12, 18, 14, 59, 0)), true);
+  assert.equal(isMachineTaskDone(fridayBrewerTask, localTime(2026, 12, 18, 15, 0, 0)), false); // Week concludes Fri 3 PM!
+  assert.equal(isMachineTaskDone(fridayBrewerTask, sunBefore3), false);
   assert.equal(isMachineTaskDone(fridayBrewerTask, sunAfter3), false);
 
   const weeklyEntry = {
@@ -146,8 +148,8 @@ test('Friday weekly cleaning, Friday machine task, and Friday reserve refill vis
     lastWeeklyAt: fri.toISOString(),
   };
   assert.equal(isWeeklyCleanDone(weeklyEntry, fri), true);
-  assert.equal(isWeeklyCleanDone(weeklyEntry, sunBefore3), true);
-  assert.equal(isWeeklyCleanDone(weeklyEntry, sunAfter3), false);
+  assert.equal(isWeeklyCleanDone(weeklyEntry, localTime(2026, 12, 18, 14, 59, 0)), true);
+  assert.equal(isWeeklyCleanDone(weeklyEntry, localTime(2026, 12, 18, 15, 0, 0)), false); // Week concludes Fri 3 PM!
 });
 
 test('backup reminder triggers only when more than 7 days have elapsed', () => {
@@ -237,8 +239,10 @@ test('generic Morning clean, Last run clean, Weekly fruit check, and 30m floor c
   assert.equal(isMorningCleanDone(cleaningEntry, tueAfter3), false);
   assert.equal(isFinishingCleanDone(cleaningEntry, tueAfter3), false);
 
-  // Weekly fruit stays done all week until Sunday 3:00 PM reset
-  assert.equal(isFruitCheckDone(cleaningEntry, sunBefore3), true);
+  // Weekly fruit stays done through Friday 2:59 PM and resets when the week concludes Friday at 3:00 PM
+  assert.equal(isFruitCheckDone(cleaningEntry, localTime(2026, 12, 18, 14, 59, 0)), true);
+  assert.equal(isFruitCheckDone(cleaningEntry, localTime(2026, 12, 18, 15, 0, 0)), false);
+  assert.equal(isFruitCheckDone(cleaningEntry, sunBefore3), false);
   assert.equal(isFruitCheckDone(cleaningEntry, sunAfter3), false);
 
   const floor = { cleanTimerMinutes: 30 };
@@ -277,4 +281,41 @@ test('parseFlexibleDateInput and parseNaturalDateMatch support all date formats 
   assert.equal(parseNaturalDateMatch('whole milk 1/2 full in 27', now), null);
   assert.equal(parseNaturalDateMatch('whole milk 1/2 full 12/24 in 27', now)?.dateStr, '2026-12-24');
   assert.equal(parseNaturalDateMatch('skim milk expires 1/2 in 2130', now)?.dateStr, '2027-01-02');
+});
+
+test('v3 Friday 3 PM week rollover and weekend milk expiration alerts trigger even with low threshold', () => {
+  const thuAfter3 = localTime(2026, 12, 17, 15, 10, 0); // Prepping Friday
+  const friMorning = localTime(2026, 12, 18, 9, 0, 0);
+  const friBefore3 = localTime(2026, 12, 18, 14, 59, 0);
+  const friAt3 = localTime(2026, 12, 18, 15, 0, 0);
+  const monMorning = localTime(2026, 12, 21, 7, 0, 0);
+
+  // Weeks conclude Friday at 3:00 PM local time
+  assert.equal(getWorkdayWeekKey(friBefore3), '2026-12-14');
+  assert.equal(getWorkdayWeekKey(friAt3), '2026-12-21');
+  assert.equal(getWorkdayWeekKey(monMorning), '2026-12-21');
+
+  // Even when expiringSoonDays = 1, Saturday (12/19) & Sunday (12/20) milk alerts on Thu>=3PM and Fri
+  const satFromThu = classifyExpiration('2026-12-19', 1, thuAfter3);
+  const sunFromThu = classifyExpiration('2026-12-20', 1, thuAfter3);
+  assert.equal(satFromThu.status, 'expiring_soon');
+  assert.equal(satFromThu.isWeekend, true);
+  assert.equal(satFromThu.label, 'Expires Sat (weekend)');
+  assert.equal(sunFromThu.status, 'expiring_soon');
+  assert.equal(sunFromThu.isWeekend, true);
+  assert.equal(sunFromThu.label, 'Expires Sun (weekend)');
+
+  const sunFromFri = classifyExpiration('2026-12-20', 1, friMorning);
+  assert.equal(sunFromFri.status, 'expiring_soon');
+  assert.equal(sunFromFri.isWeekend, true);
+  assert.equal(sunFromFri.label, 'Expires Sun (weekend)');
+
+  // Friday after 3 PM still catches upcoming weekend milk
+  const satFromFriAfter3 = classifyExpiration('2026-12-19', 1, friAt3);
+  assert.equal(satFromFriAfter3.status, 'expiring_soon');
+  assert.equal(satFromFriAfter3.isWeekend, true);
+
+  // On Wednesday, Sunday (4 days out) is still ok with threshold 1
+  const wed = localTime(2026, 12, 16, 10, 0, 0);
+  assert.equal(classifyExpiration('2026-12-20', 1, wed).status, 'ok');
 });

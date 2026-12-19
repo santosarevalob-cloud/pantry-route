@@ -67,12 +67,18 @@ export function getWorkdayDateString(now = new Date()) {
 }
 
 /**
- * Returns the Monday-to-Sunday week key for the active pantry workday.
+ * Returns the workweek key (Monday 'YYYY-MM-DD') for the active pantry workday.
+ * Weeks conclude on Friday at 3:00 PM local time: from Friday 3:00 PM onward,
+ * the key rolls forward to the upcoming Monday's workweek.
  * @param {Date} [now]
  * @returns {string}
  */
 export function getWorkdayWeekKey(now = new Date()) {
-  return getLocalWeekKey(getWorkdayDate(now));
+  const wd = getWorkdayDate(now);
+  const dow = wd.getDay(); // 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat
+  const offsetDays = dow === 6 ? 2 : dow === 0 ? 1 : -(dow - 1);
+  const monday = new Date(wd.getFullYear(), wd.getMonth(), wd.getDate() + offsetDays, 12, 0, 0, 0);
+  return getLocalDateString(monday);
 }
 
 /**
@@ -134,35 +140,61 @@ export function daysUntilDate(targetDateStr, now = new Date()) {
 
 /**
  * Classifies an expiration date against the user's "expiring soon" window.
+ * On Fridays (including Thursday after 3 PM prep), automatically expands the window
+ * through the weekend (Saturday & Sunday) so weekend-expiring milk is caught before Monday.
  * - daysLeft < 0 => 'expired'
- * - 0 <= daysLeft <= expiringSoonDays => 'expiring_soon'
- * - daysLeft > expiringSoonDays => 'ok'
+ * - 0 <= daysLeft <= effectiveThreshold => 'expiring_soon'
+ * - daysLeft > effectiveThreshold => 'ok'
  * @param {string} targetDateStr
  * @param {number} [expiringSoonDays]
  * @param {Date} [now]
+ * @param {{ includeWeekend?: boolean }} [options]
  */
-export function classifyExpiration(targetDateStr, expiringSoonDays = 2, now = new Date()) {
+export function classifyExpiration(
+  targetDateStr,
+  expiringSoonDays = 3,
+  now = new Date(),
+  { includeWeekend = true } = {}
+) {
   const daysLeft = daysUntilDate(targetDateStr, now);
   if (daysLeft === null) return null;
 
-  const safeThreshold = Math.max(0, Math.floor(Number(expiringSoonDays) || 0));
+  const targetParsed = parseLocalDateString(targetDateStr);
+  const targetDow = targetParsed ? targetParsed.date.getDay() : -1;
+  const workday = getWorkdayDate(now);
+  const isFridayWorkday = workday.getDay() === 5;
+  const nowDow = now.getDay();
+  const isWeekendToday = nowDow === 0 || nowDow === 6;
+  const isFridayOrWeekend = isFridayWorkday || nowDow === 5 || isWeekendToday;
+
+  let safeThreshold = Math.max(0, Math.floor(Number(expiringSoonDays) || 0));
+  if (includeWeekend && isFridayOrWeekend) {
+    const daysToSunday = nowDow === 4 ? 3 : nowDow === 5 ? 2 : nowDow === 6 ? 1 : 0;
+    safeThreshold = Math.max(safeThreshold, daysToSunday);
+  }
 
   if (daysLeft < 0) {
     const daysAgo = Math.abs(daysLeft);
     return {
       status: 'expired',
       daysLeft,
+      isWeekend: false,
       label: daysAgo === 1 ? 'Expired yesterday' : `Expired ${daysAgo} days ago`,
     };
   }
 
   if (daysLeft <= safeThreshold) {
+    const isUpcomingWeekend =
+      includeWeekend && isFridayOrWeekend && (targetDow === 6 || targetDow === 0);
     let label = `Expires in ${daysLeft} days`;
     if (daysLeft === 0) label = 'Expires today';
-    else if (daysLeft === 1) label = 'Expires tomorrow';
+    else if (isUpcomingWeekend) {
+      label = targetDow === 6 ? 'Expires Sat (weekend)' : 'Expires Sun (weekend)';
+    } else if (daysLeft === 1) label = 'Expires tomorrow';
     return {
       status: 'expiring_soon',
       daysLeft,
+      isWeekend: Boolean(isUpcomingWeekend),
       label,
     };
   }
@@ -170,6 +202,7 @@ export function classifyExpiration(targetDateStr, expiringSoonDays = 2, now = ne
   return {
     status: 'ok',
     daysLeft,
+    isWeekend: false,
     label: daysLeft === 1 ? 'Expires tomorrow' : `Expires in ${daysLeft} days`,
   };
 }

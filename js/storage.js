@@ -588,7 +588,37 @@ function upgradeFromV7ToV8(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v8.
+ * Upgrades v8 data to v9:
+ * - Tracks `flaggedWorkday` so "Can wait" items auto-promote to "Needed next run" after 1 day.
+ * - Supports optional `milkAlertPriority` overrides and `photoDataUrl` snapshots on milk dates.
+ * - Clears legacy floor clean timers (`cleanTimerMinutes = 0`) since cleaning checklist & 30m timer were removed.
+ */
+function upgradeFromV8ToV9(input) {
+  const workdayStr = getWorkdayDateString(new Date());
+  for (const loc of input.locations || []) {
+    loc.cleanTimerMinutes = 0;
+    if (loc.inventory && typeof loc.inventory === 'object') {
+      for (const entry of Object.values(loc.inventory)) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (
+          (entry.checkStatus === 'now' || entry.checkStatus === 'next' || entry.checkStatus === 'wait') &&
+          !entry.flaggedWorkday
+        ) {
+          entry.flaggedWorkday = workdayStr;
+        }
+      }
+    }
+    for (const rem of loc.reminders || []) {
+      if (!rem.done && rem.priority === 'wait' && !rem.flaggedWorkday) {
+        rem.flaggedWorkday = workdayStr;
+      }
+    }
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v9.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -618,6 +648,9 @@ export function migrateData(raw) {
   }
   if (version < 8) {
     input = upgradeFromV7ToV8(input);
+  }
+  if (version < 9) {
+    input = upgradeFromV8ToV9(input);
   }
 
   const base = createInitialData();
@@ -765,12 +798,7 @@ export function migrateData(raw) {
               loc.hasFruitCheck !== undefined
                 ? Boolean(loc.hasFruitCheck)
                 : loc.id === 'loc-27' || loc.id === 'loc-28',
-            cleanTimerMinutes:
-              Number.isFinite(Number(loc.cleanTimerMinutes)) && Number(loc.cleanTimerMinutes) > 0
-                ? Math.floor(Number(loc.cleanTimerMinutes))
-                : loc.id === 'loc-27'
-                ? 30
-                : null,
+            cleanTimerMinutes: 0,
             espressoPowderSchedule:
               loc.espressoPowderSchedule === 'last_run' || loc.espressoPowderSchedule === 'weekly'
                 ? loc.espressoPowderSchedule
@@ -797,6 +825,10 @@ export function migrateData(raw) {
                   done: Boolean(r.done),
                   createdAt: typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
                   doneAt: typeof r.doneAt === 'string' ? r.doneAt : null,
+                  flaggedWorkday:
+                    typeof r.flaggedWorkday === 'string' && r.flaggedWorkday
+                      ? r.flaggedWorkday
+                      : null,
                 }))
             : [];
 
@@ -856,6 +888,16 @@ export function migrateData(raw) {
                   typeof entry.checkedWeekKey === 'string' && entry.checkedWeekKey
                     ? entry.checkedWeekKey
                     : null,
+                flaggedWorkday:
+                  typeof entry.flaggedWorkday === 'string' && entry.flaggedWorkday
+                    ? entry.flaggedWorkday
+                    : null,
+                milkAlertPriority:
+                  entry.milkAlertPriority === 'now' ||
+                  entry.milkAlertPriority === 'next' ||
+                  entry.milkAlertPriority === 'wait'
+                    ? entry.milkAlertPriority
+                    : null,
               };
             }
           }
@@ -871,6 +913,10 @@ export function migrateData(raw) {
                 date: e.date,
                 qty: Number.isFinite(Number(e.qty)) && Number(e.qty) > 0 ? Math.floor(Number(e.qty)) : null,
                 fullness: typeof e.fullness === 'string' && e.fullness.trim() ? e.fullness.trim() : null,
+                photoDataUrl:
+                  typeof e.photoDataUrl === 'string' && e.photoDataUrl.startsWith('data:image/')
+                    ? e.photoDataUrl
+                    : null,
                 createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
               }))
               .sort((a, b) => a.date.localeCompare(b.date));

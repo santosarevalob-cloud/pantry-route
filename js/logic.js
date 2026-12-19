@@ -221,6 +221,14 @@ export function getLocationItemEntry(location, item) {
     typeof raw.checkedWorkday === 'string' && raw.checkedWorkday ? raw.checkedWorkday : null;
   const checkedWeekKey =
     typeof raw.checkedWeekKey === 'string' && raw.checkedWeekKey ? raw.checkedWeekKey : null;
+  const flaggedWorkday =
+    typeof raw.flaggedWorkday === 'string' && raw.flaggedWorkday ? raw.flaggedWorkday : null;
+  const milkAlertPriority =
+    raw.milkAlertPriority === 'now' ||
+    raw.milkAlertPriority === 'next' ||
+    raw.milkAlertPriority === 'wait'
+      ? raw.milkAlertPriority
+      : null;
 
   return {
     activeCount,
@@ -236,23 +244,33 @@ export function getLocationItemEntry(location, item) {
     checkStatus,
     checkedWorkday,
     checkedWeekKey,
+    flaggedWorkday,
+    milkAlertPriority,
   };
 }
 
 /**
  * Shared urgency hierarchy:
- * 1 = Red (Needed now / OUT / Expired)
- * 2 = Orange (Needed next run / Low / Expiring soon)
- * 3 = Blue (Can wait)
- * 4 = Gray (Unchecked / Not counted yet)
- * 5 = Green (Checked / Fine / Always bring)
+ * 1 = Expired (most critical, crimson)
+ * 2 = Needed now (coral-red)
+ * 3 = Out of milk (distinct plum)
+ * 4 = Expiring soon / weekend milk (amber)
+ * 5 = Needed next run (amber)
+ * 6 = Low milk (ochre/honey)
+ * 7 = Can wait (slate blue)
+ * 8 = Unchecked / Not counted yet (gray)
+ * 9 = Checked / Fine / Always bring (green)
  */
 export function getUrgencyRank(status) {
-  if (status === 'expired' || status === 'out' || status === 'now') return 1;
-  if (status === 'expiring_soon' || status === 'low' || status === 'next') return 2;
-  if (status === 'wait') return 3;
-  if (status === 'uncounted' || status === null || status === undefined) return 4;
-  return 5;
+  if (status === 'expired') return 1;
+  if (status === 'now') return 2;
+  if (status === 'out') return 3;
+  if (status === 'expiring_soon') return 4;
+  if (status === 'next') return 5;
+  if (status === 'low') return 6;
+  if (status === 'wait') return 7;
+  if (status === 'uncounted' || status === null || status === undefined) return 8;
+  return 9;
 }
 
 export function getUrgencyMeta(priority) {
@@ -429,12 +447,75 @@ export function computeAlerts(data, now = new Date()) {
       }
 
       const status = getItemStockStatus(entry, item);
+      const override = entry.milkAlertPriority;
 
       if (status === 'out') {
-        out.push({ type: 'out', location, item, entry });
-        locationAlertCount += 1;
+        if (override === 'now') {
+          checklistNow.push({
+            type: 'milk_priority',
+            priority: 'now',
+            milkStatus: 'out',
+            location,
+            item,
+            entry,
+          });
+          locationAlertCount += 1;
+        } else if (override === 'next') {
+          checklistNext.push({
+            type: 'milk_priority',
+            priority: 'next',
+            milkStatus: 'out',
+            location,
+            item,
+            entry,
+          });
+          locationAlertCount += 1;
+        } else if (override === 'wait') {
+          checklistWait.push({
+            type: 'milk_priority',
+            priority: 'wait',
+            milkStatus: 'out',
+            location,
+            item,
+            entry,
+          });
+          locationWaitCount += 1;
+        } else {
+          out.push({ type: 'out', location, item, entry });
+          locationAlertCount += 1;
+        }
       } else if (status === 'low') {
-        if (isItemAlertSnoozed(entry, now)) {
+        if (override === 'now') {
+          checklistNow.push({
+            type: 'milk_priority',
+            priority: 'now',
+            milkStatus: 'low',
+            location,
+            item,
+            entry,
+          });
+          locationAlertCount += 1;
+        } else if (override === 'next') {
+          checklistNext.push({
+            type: 'milk_priority',
+            priority: 'next',
+            milkStatus: 'low',
+            location,
+            item,
+            entry,
+          });
+          locationAlertCount += 1;
+        } else if (override === 'wait') {
+          checklistWait.push({
+            type: 'milk_priority',
+            priority: 'wait',
+            milkStatus: 'low',
+            location,
+            item,
+            entry,
+          });
+          locationWaitCount += 1;
+        } else if (isItemAlertSnoozed(entry, now)) {
           snoozed.push({ type: 'low_snoozed', location, item, entry });
         } else {
           low.push({ type: 'low', location, item, entry });
@@ -622,9 +703,10 @@ export function getLocationStatusSummary(
 
   const hasRed =
     alerts.expired.some((a) => a.location.id === location.id) ||
-    alerts.out.some((a) => a.location.id === location.id) ||
     (alerts.checklistNow || []).some((a) => a.location.id === location.id) ||
     (alerts.remindersNow || []).some((a) => a.location.id === location.id);
+
+  const hasPlum = alerts.out.some((a) => a.location.id === location.id);
 
   const hasOrange =
     alerts.expiringSoon.some((a) => a.location.id === location.id) ||
@@ -643,6 +725,9 @@ export function getLocationStatusSummary(
   if (hasRed) {
     color = 'red';
     statusText = 'Needed now';
+  } else if (hasPlum) {
+    color = 'plum';
+    statusText = 'Out of milk';
   } else if (hasOrange) {
     color = 'orange';
     statusText = 'Next run / Low';
@@ -675,10 +760,22 @@ export function makeBringKey(locationId, itemId, kind = 'active') {
 }
 
 /**
- * Builds the Bring List grouped by Morning, Midday/Last run, and Friday reserve refill.
- * Follow strict hierarchy: Needed now (red) -> Needed next run (orange) -> Always bring.
+ * Builds the Bring List.
+ * By default shows ONLY primary items: Needed now + Needed next run (supplies, reminders,
+ * and milk alerts explicitly set to Needed now / Needed next run).
+ * Optional toggles pull in Out of milk, Low milk, Can wait, Always bring, and Friday reserve.
  */
-export function computeBringList(data, now = new Date()) {
+export function computeBringList(
+  data,
+  now = new Date(),
+  {
+    includeOut = false,
+    includeLow = false,
+    includeWait = false,
+    includeAlways = false,
+    includeReserve = false,
+  } = {}
+) {
   const categoryMap = buildCategoryMap(data.categories);
   const pickedUpMap = data.bringPickedUp || {};
   const activeLocations = (data.locations || []).filter((loc) => loc.active);
@@ -700,10 +797,23 @@ export function computeBringList(data, now = new Date()) {
   }
 
   const canWaitLines = [];
+  const allLines = [];
+  const counts = {
+    primary: 0,
+    out: 0,
+    low: 0,
+    wait: 0,
+    always: 0,
+    reserve: 0,
+  };
 
   function addLineToGroup(groupId, location, item, line) {
-    const bucket = groupBuckets.get(groupId);
+    const safeGroupId = groupBuckets.has(groupId) ? groupId : 'finishing';
+    const bucket = groupBuckets.get(safeGroupId);
     if (!bucket) return;
+
+    const fullLine = { ...line, location, groupId: safeGroupId };
+    allLines.push(fullLine);
 
     if (!bucket.floorMap.has(location.id)) {
       bucket.floorMap.set(location.id, {
@@ -712,7 +822,7 @@ export function computeBringList(data, now = new Date()) {
         items: [],
       });
     }
-    bucket.floorMap.get(location.id).items.push(line);
+    bucket.floorMap.get(location.id).items.push(fullLine);
 
     if (item && line.fromCart > 0 && !line.isReminder) {
       if (!bucket.totalsByItem.has(item.id)) {
@@ -745,6 +855,7 @@ export function computeBringList(data, now = new Date()) {
       if (isChecklistSupplyItem(item)) {
         const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
         if (cStatus === 'now' || cStatus === 'next') {
+          counts.primary += 1;
           const targetGroup =
             cStatus === 'now'
               ? 'morning'
@@ -758,6 +869,7 @@ export function computeBringList(data, now = new Date()) {
             key,
             pickedUp,
             status: cStatus,
+            bucketTag: 'primary',
             isChecklistSupply: true,
             isAlwaysBring: false,
             isReserveRefill: false,
@@ -767,25 +879,48 @@ export function computeBringList(data, now = new Date()) {
             totalNeeded: 1,
           });
         } else if (cStatus === 'wait') {
+          counts.wait += 1;
           canWaitLines.push({ location, item, status: 'wait' });
-        } else if (cStatus === 'always_bring') {
-          const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
-          if (targetGroup && groupBuckets.has(targetGroup)) {
+          if (includeWait) {
             const key = makeBringKey(location.id, item.id, 'active');
             const pickedUp = Boolean(pickedUpMap[key]);
-            addLineToGroup(targetGroup, location, item, {
+            addLineToGroup(timingId, location, item, {
               item,
               key,
               pickedUp,
-              status: 'always_bring',
+              status: 'wait',
+              bucketTag: 'wait',
               isChecklistSupply: true,
-              isAlwaysBring: true,
+              isAlwaysBring: false,
               isReserveRefill: false,
-              priorityRank: 4,
+              priorityRank: getUrgencyRank('wait'),
               fromReserve: 0,
-              fromCart: entry.alwaysBringQty,
-              totalNeeded: entry.alwaysBringQty,
+              fromCart: 1,
+              totalNeeded: 1,
             });
+          }
+        } else if (cStatus === 'always_bring') {
+          const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
+          if (targetGroup && groupBuckets.has(targetGroup)) {
+            counts.always += 1;
+            if (includeAlways) {
+              const key = makeBringKey(location.id, item.id, 'active');
+              const pickedUp = Boolean(pickedUpMap[key]);
+              addLineToGroup(targetGroup, location, item, {
+                item,
+                key,
+                pickedUp,
+                status: 'always_bring',
+                bucketTag: 'always',
+                isChecklistSupply: true,
+                isAlwaysBring: true,
+                isReserveRefill: false,
+                priorityRank: 9,
+                fromReserve: 0,
+                fromCart: entry.alwaysBringQty,
+                totalNeeded: entry.alwaysBringQty,
+              });
+            }
           }
         }
         continue;
@@ -795,45 +930,76 @@ export function computeBringList(data, now = new Date()) {
       if (entry.alwaysBring) {
         const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
         if (targetGroup && groupBuckets.has(targetGroup)) {
-          const key = makeBringKey(location.id, item.id, 'active');
-          const pickedUp = Boolean(pickedUpMap[key]);
-          addLineToGroup(targetGroup, location, item, {
-            item,
-            key,
-            pickedUp,
-            status: 'always_bring',
-            isAlwaysBring: true,
-            isReserveRefill: false,
-            priorityRank: 4,
-            fromReserve: 0,
-            fromCart: entry.alwaysBringQty,
-            totalNeeded: entry.alwaysBringQty,
-            activeCount: entry.activeCount,
-            activeTarget: entry.activeTarget,
-          });
+          counts.always += 1;
+          if (includeAlways) {
+            const key = makeBringKey(location.id, item.id, 'active');
+            const pickedUp = Boolean(pickedUpMap[key]);
+            addLineToGroup(targetGroup, location, item, {
+              item,
+              key,
+              pickedUp,
+              status: 'always_bring',
+              bucketTag: 'always',
+              isAlwaysBring: true,
+              isReserveRefill: false,
+              priorityRank: 9,
+              fromReserve: 0,
+              fromCart: entry.alwaysBringQty,
+              totalNeeded: entry.alwaysBringQty,
+              activeCount: entry.activeCount,
+              activeTarget: entry.activeTarget,
+            });
+          }
         }
       } else {
         const status = getItemStockStatus(entry, item);
         if (status === 'out' || status === 'low') {
+          const override = entry.milkAlertPriority;
+          const isSnoozedLow = status === 'low' && !override && isItemAlertSnoozed(entry, now);
           const needed = Math.max(0, entry.activeTarget - entry.activeCount);
-          if (needed > 0) {
+          if (needed > 0 && !isSnoozedLow) {
             const availReserve =
               entry.reserveEnabled && entry.reserveCount !== null ? Math.max(0, entry.reserveCount) : 0;
             const fromReserve = Math.min(needed, availReserve);
             const fromCart = Math.max(0, needed - fromReserve);
             reserveConsumed = fromReserve;
 
-            if (groupBuckets.has(timingId)) {
+            const effectiveStatus = override || status;
+            let includeLine = false;
+            let bucketTag = status;
+
+            if (override === 'now' || override === 'next') {
+              counts.primary += 1;
+              bucketTag = 'primary';
+              includeLine = true;
+            } else if (override === 'wait') {
+              counts.wait += 1;
+              bucketTag = 'wait';
+              canWaitLines.push({ location, item, status: 'wait' });
+              includeLine = includeWait;
+            } else if (status === 'out') {
+              counts.out += 1;
+              bucketTag = 'out';
+              includeLine = includeOut;
+            } else {
+              counts.low += 1;
+              bucketTag = 'low';
+              includeLine = includeLow;
+            }
+
+            if (includeLine && groupBuckets.has(timingId)) {
               const key = makeBringKey(location.id, item.id, 'active');
               const pickedUp = Boolean(pickedUpMap[key]);
-              addLineToGroup(timingId, location, item, {
+              addLineToGroup(override === 'now' ? 'morning' : timingId, location, item, {
                 item,
                 key,
                 pickedUp,
-                status,
+                status: effectiveStatus,
+                milkStatus: status,
+                bucketTag,
                 isAlwaysBring: false,
                 isReserveRefill: false,
-                priorityRank: getUrgencyRank(status),
+                priorityRank: getUrgencyRank(effectiveStatus),
                 fromReserve,
                 fromCart,
                 totalNeeded: needed,
@@ -850,33 +1016,58 @@ export function computeBringList(data, now = new Date()) {
         const remainingReserve = Math.max(0, entry.reserveCount - reserveConsumed);
         const reserveNeeded = Math.max(0, entry.reserveTarget - remainingReserve);
         if (reserveNeeded > 0) {
-          const key = makeBringKey(location.id, item.id, 'reserve');
-          const pickedUp = Boolean(pickedUpMap[key]);
-          addLineToGroup('friday_reserve', location, item, {
-            item,
-            key,
-            pickedUp,
-            status: remainingReserve === 0 ? 'empty' : 'low',
-            isAlwaysBring: false,
-            isReserveRefill: true,
-            priorityRank: remainingReserve === 0 ? 1 : 2,
-            fromReserve: 0,
-            fromCart: reserveNeeded,
-            totalNeeded: reserveNeeded,
-            reserveCount: remainingReserve,
-            reserveTarget: entry.reserveTarget,
-          });
+          counts.reserve += 1;
+          if (includeReserve) {
+            const key = makeBringKey(location.id, item.id, 'reserve');
+            const pickedUp = Boolean(pickedUpMap[key]);
+            addLineToGroup('friday_reserve', location, item, {
+              item,
+              key,
+              pickedUp,
+              status: remainingReserve === 0 ? 'out' : 'low',
+              bucketTag: 'reserve',
+              isAlwaysBring: false,
+              isReserveRefill: true,
+              priorityRank: remainingReserve === 0 ? 3 : 6,
+              fromReserve: 0,
+              fromCart: reserveNeeded,
+              totalNeeded: reserveNeeded,
+              reserveCount: remainingReserve,
+              reserveTarget: entry.reserveTarget,
+            });
+          }
         }
       }
     }
 
-    // Incomplete Reminders follow strict Red -> Orange -> Blue hierarchy
+    // Incomplete Reminders follow strict urgency hierarchy
     for (const rem of location.reminders || []) {
       if (rem.done) continue;
       if (rem.priority === 'wait') {
+        counts.wait += 1;
         canWaitLines.push({ location, reminder: rem, status: 'wait', isReminder: true });
+        if (includeWait) {
+          const key = makeBringKey(location.id, rem.id, 'reminder');
+          const pickedUp = Boolean(pickedUpMap[key]);
+          addLineToGroup('finishing', location, null, {
+            item: { id: rem.id, name: rem.text, unit: 'reminder' },
+            reminder: rem,
+            isReminder: true,
+            key,
+            pickedUp,
+            status: 'wait',
+            bucketTag: 'wait',
+            isAlwaysBring: false,
+            isReserveRefill: false,
+            priorityRank: getUrgencyRank('wait'),
+            fromReserve: 0,
+            fromCart: 1,
+            totalNeeded: 1,
+          });
+        }
         continue;
       }
+      counts.primary += 1;
       const groupId = rem.priority === 'now' ? 'morning' : 'finishing';
       const key = makeBringKey(location.id, rem.id, 'reminder');
       const pickedUp = Boolean(pickedUpMap[key]);
@@ -887,6 +1078,7 @@ export function computeBringList(data, now = new Date()) {
         key,
         pickedUp,
         status: rem.priority,
+        bucketTag: 'primary',
         isAlwaysBring: false,
         isReserveRefill: false,
         priorityRank: getUrgencyRank(rem.priority),
@@ -922,8 +1114,8 @@ export function computeBringList(data, now = new Date()) {
     for (const loc of activeLocations) {
       const row = bucket.floorMap.get(loc.id);
       if (row && row.items.length > 0) {
-        row.items.sort((a, b) => (a.priorityRank || 5) - (b.priorityRank || 5));
-        row.topRank = Math.min(...row.items.map((l) => l.priorityRank || 5));
+        row.items.sort((a, b) => (a.priorityRank || 9) - (b.priorityRank || 9));
+        row.topRank = Math.min(...row.items.map((l) => l.priorityRank || 9));
         floors.push(row);
         for (const line of row.items) {
           totalLines += 1;
@@ -942,8 +1134,17 @@ export function computeBringList(data, now = new Date()) {
     });
   }
 
+  const floorOrderMap = new Map(activeLocations.map((loc, idx) => [loc.id, idx]));
+  allLines.sort((a, b) => {
+    const rDiff = (a.priorityRank || 9) - (b.priorityRank || 9);
+    if (rDiff !== 0) return rDiff;
+    return (floorOrderMap.get(a.location.id) ?? 999) - (floorOrderMap.get(b.location.id) ?? 999);
+  });
+
   return {
     groups,
+    lines: allLines,
+    counts,
     canWaitLines,
     showFridayReserve,
     totalLines,
@@ -972,6 +1173,8 @@ function ensureInventorySlot(location, item) {
     checkStatus: entry.checkStatus,
     checkedWorkday: entry.checkedWorkday,
     checkedWeekKey: entry.checkedWeekKey,
+    flaggedWorkday: entry.flaggedWorkday,
+    milkAlertPriority: entry.milkAlertPriority,
   };
   return location.inventory[item.id];
 }
@@ -1008,12 +1211,181 @@ export function setSupplyPriority(data, locationId, itemId, priority, now = new 
 
   const slot = ensureInventorySlot(location, item);
   const valid = priority === 'now' || priority === 'next' || priority === 'wait' || priority === 'ok';
+  const workdayStr = getWorkdayDateString(now);
   slot.checkStatus = valid ? priority : null;
-  slot.checkedWorkday = priority === 'ok' ? getWorkdayDateString(now) : null;
+  slot.checkedWorkday = priority === 'ok' ? workdayStr : null;
   slot.checkedWeekKey = priority === 'ok' ? getWorkdayWeekKey(now) : null;
+  slot.flaggedWorkday =
+    priority === 'now' || priority === 'next' || priority === 'wait' ? workdayStr : null;
   slot.alertSnoozedWorkday = null;
   location.lastCheckedAt = now.toISOString();
   return true;
+}
+
+export function setMilkAlertPriority(data, locationId, itemId, priority, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return false;
+
+  const slot = ensureInventorySlot(location, item);
+  const valid = priority === 'now' || priority === 'next' || priority === 'wait';
+  slot.milkAlertPriority = valid ? priority : null;
+  slot.flaggedWorkday = valid ? getWorkdayDateString(now) : null;
+  slot.alertSnoozedWorkday = null;
+  location.lastCheckedAt = now.toISOString();
+  return true;
+}
+
+/**
+ * Checks off all unchecked/uncounted items in a group or category without overwriting
+ * existing flags or Low/OUT milks. Returns an Undo snapshot.
+ */
+export function checkAllCategoryItems(
+  data,
+  locationId,
+  categoryId,
+  now = new Date(),
+  { itemIds = null } = {}
+) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  if (!location) return { updatedIds: [], undoSnapshot: null };
+
+  const categoryMap = buildCategoryMap(data.categories);
+  const workdayStr = getWorkdayDateString(now);
+  const weekKey = getWorkdayWeekKey(now);
+  const idFilter = Array.isArray(itemIds) ? new Set(itemIds) : null;
+  const prevSlots = {};
+  const prevLastCheckedAt = location.lastCheckedAt;
+  const updatedIds = [];
+
+  for (const item of data.items || []) {
+    if (idFilter ? !idFilter.has(item.id) : item.categoryId !== categoryId) continue;
+    if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
+    const slot = ensureInventorySlot(location, item);
+    if (slot.alwaysBring) continue;
+
+    if (item.tracksExpiration) {
+      if (slot.activeCount !== null) continue;
+      prevSlots[item.id] = { ...slot };
+      slot.activeCount = slot.activeTarget;
+      slot.alertSnoozedWorkday = null;
+      slot.milkAlertPriority = null;
+      slot.flaggedWorkday = null;
+      updatedIds.push(item.id);
+    } else {
+      const cStatus = getSupplyChecklistStatus(slot, item, now, { location });
+      if (cStatus !== null) continue;
+      prevSlots[item.id] = { ...slot };
+      slot.checkStatus = 'ok';
+      slot.checkedWorkday = workdayStr;
+      slot.checkedWeekKey = weekKey;
+      slot.flaggedWorkday = null;
+      slot.alertSnoozedWorkday = null;
+      updatedIds.push(item.id);
+    }
+  }
+
+  if (updatedIds.length > 0) {
+    location.lastCheckedAt = now.toISOString();
+    return {
+      updatedIds,
+      undoSnapshot: {
+        kind: 'multi_inventory',
+        locationId: location.id,
+        itemIds: updatedIds,
+        prevSlots,
+        prevLastCheckedAt,
+      },
+    };
+  }
+  return { updatedIds: [], undoSnapshot: null };
+}
+
+export function markAllRemindersDone(data, locationId, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  if (!location || !Array.isArray(location.reminders)) {
+    return { updatedIds: [], undoSnapshot: null };
+  }
+  const prevStates = [];
+  const updatedIds = [];
+  for (const rem of location.reminders) {
+    if (rem.done) continue;
+    prevStates.push({ id: rem.id, done: Boolean(rem.done), doneAt: rem.doneAt || null });
+    rem.done = true;
+    rem.doneAt = now.toISOString();
+    updatedIds.push(rem.id);
+  }
+  if (!updatedIds.length) return { updatedIds: [], undoSnapshot: null };
+  return {
+    updatedIds,
+    undoSnapshot: {
+      kind: 'multi_reminders',
+      locationId: location.id,
+      prevStates,
+    },
+  };
+}
+
+/**
+ * Auto-promotes any "Can wait" supply, milk override, or open reminder to
+ * "Needed next run" once 1 workday has passed.
+ */
+export function promoteAgedCanWaitItems(data, now = new Date()) {
+  const todayWorkday = getWorkdayDateString(now);
+  let changed = false;
+
+  for (const location of data.locations || []) {
+    if (location.inventory && typeof location.inventory === 'object') {
+      for (const slot of Object.values(location.inventory)) {
+        if (!slot || typeof slot !== 'object') continue;
+        if (slot.checkStatus === 'wait') {
+          if (!slot.flaggedWorkday) {
+            slot.flaggedWorkday = todayWorkday;
+          } else {
+            const elapsed = daysBetweenLocalDates(slot.flaggedWorkday, todayWorkday);
+            if (elapsed !== null && elapsed >= 1) {
+              slot.checkStatus = 'next';
+              slot.flaggedWorkday = todayWorkday;
+              changed = true;
+            }
+          }
+        }
+        if (slot.milkAlertPriority === 'wait') {
+          if (!slot.flaggedWorkday) {
+            slot.flaggedWorkday = todayWorkday;
+          } else {
+            const elapsed = daysBetweenLocalDates(slot.flaggedWorkday, todayWorkday);
+            if (elapsed !== null && elapsed >= 1) {
+              slot.milkAlertPriority = 'next';
+              slot.flaggedWorkday = todayWorkday;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    for (const rem of location.reminders || []) {
+      if (rem.done || rem.priority !== 'wait') continue;
+      let anchor = rem.flaggedWorkday;
+      if (!anchor && rem.createdAt) {
+        const parsed = new Date(rem.createdAt);
+        if (!Number.isNaN(parsed.getTime())) anchor = getWorkdayDateString(parsed);
+      }
+      if (!anchor) {
+        rem.flaggedWorkday = todayWorkday;
+        continue;
+      }
+      const elapsed = daysBetweenLocalDates(anchor, todayWorkday);
+      if (elapsed !== null && elapsed >= 1) {
+        rem.priority = 'next';
+        rem.flaggedWorkday = todayWorkday;
+        changed = true;
+      }
+    }
+  }
+
+  return changed;
 }
 
 export function checkAllWeeklyEspressoSupplies(data, locationId, now = new Date()) {
@@ -1057,16 +1429,18 @@ export function addFloorReminder(data, locationId, text, priority = 'next', now 
     done: false,
     createdAt: now.toISOString(),
     doneAt: null,
+    flaggedWorkday: getWorkdayDateString(now),
   };
   location.reminders.unshift(entry);
   return entry;
 }
 
-export function setFloorReminderPriority(data, locationId, reminderId, priority) {
+export function setFloorReminderPriority(data, locationId, reminderId, priority, now = new Date()) {
   const location = data.locations.find((loc) => loc.id === locationId);
   const rem = location?.reminders?.find((r) => r.id === reminderId);
   if (!rem) return false;
   rem.priority = priority === 'now' || priority === 'wait' ? priority : 'next';
+  rem.flaggedWorkday = getWorkdayDateString(now);
   return true;
 }
 
@@ -1099,13 +1473,24 @@ export function setLocationItemCount(data, locationId, itemId, newCount, now = n
   if (newCount === null || newCount === undefined || newCount === '') {
     slot.activeCount = null;
     slot.alertSnoozedWorkday = null;
+    slot.milkAlertPriority = null;
+    slot.flaggedWorkday = null;
   } else {
     const parsed = Number(newCount);
     if (!Number.isFinite(parsed) || parsed < 0) return false;
+    const prevStatus = getItemStockStatus(slot, item);
     slot.activeCount = normalizeNumericAmount(parsed, { allowFraction: allowHalf, isLevel });
-    // Clear any "skip alert til next day" flag if item hits 0 (OUT) or meets target (Full/Fine)
     const statusAfter = getItemStockStatus(slot, item);
-    if (statusAfter === 'out' || statusAfter === 'ok') {
+    // Marking a milk OUT (0) clears its expiration dates since the old carton is empty/discarded
+    if (statusAfter === 'out' && item.tracksExpiration && Array.isArray(location.expirations)) {
+      location.expirations = location.expirations.filter((exp) => exp.itemId !== itemId);
+    }
+    // Clear snooze & priority override when status moves to OUT or Full/Fine
+    if (statusAfter === 'ok' || (statusAfter === 'out' && prevStatus !== 'out')) {
+      slot.alertSnoozedWorkday = null;
+      slot.milkAlertPriority = null;
+      slot.flaggedWorkday = null;
+    } else if (statusAfter === 'out') {
       slot.alertSnoozedWorkday = null;
     }
   }
@@ -1270,7 +1655,8 @@ export function addLocationExpiration(
   dateStr,
   qty = null,
   fullness = null,
-  now = new Date()
+  now = new Date(),
+  photoDataUrl = null
 ) {
   const location = data.locations.find((loc) => loc.id === locationId);
   if (!location) return null;
@@ -1285,12 +1671,18 @@ export function addLocationExpiration(
   const cleanFullness =
     typeof fullness === 'string' && fullness.trim() ? fullness.trim() : null;
 
+  const cleanPhoto =
+    typeof photoDataUrl === 'string' && photoDataUrl.startsWith('data:image/')
+      ? photoDataUrl
+      : null;
+
   const entry = {
     id: generateId('exp'),
     itemId,
     date: dateStr.trim(),
     qty: cleanQty,
     fullness: cleanFullness,
+    photoDataUrl: cleanPhoto,
     createdAt: now.toISOString(),
   };
 
@@ -1353,7 +1745,8 @@ export function toggleWeeklyClean(data, locationId, now = new Date()) {
  */
 export function syncWorkdayRollover(data, now = new Date()) {
   const currentWorkdayStr = getWorkdayDateString(now);
-  if (data.lastWorkdayDate === currentWorkdayStr) return false;
+  const promoted = promoteAgedCanWaitItems(data, now);
+  if (data.lastWorkdayDate === currentWorkdayStr) return promoted;
   data.lastWorkdayDate = currentWorkdayStr;
   data.bringPickedUp = {};
   return true;
@@ -1604,7 +1997,6 @@ export function getFloorFinishCheck(data, locationId, now = new Date(), activeRu
     }
   }
 
-  const runningTimers = getFloorRunningTimers(location, now, data);
   const reasons = [];
 
   if (totalMilks > 0 && countedMilks === 0) {
@@ -1615,21 +2007,13 @@ export function getFloorFinishCheck(data, locationId, now = new Date(), activeRu
     );
   }
 
-  for (const t of runningTimers) {
-    reasons.push(
-      t.isReady
-        ? `${t.name} finished — mark cleaning Done when ready.`
-        : `${t.name} is still running (${t.remainingMinutes} min left).`
-    );
-  }
-
   return {
     needsWarning: reasons.length > 0,
     uncountedCount,
     totalCountable,
     countedMilks,
     totalMilks,
-    runningTimers,
+    runningTimers: [],
     reasons,
   };
 }
@@ -1763,10 +2147,13 @@ export function markBringLineDelivered(
     slot.checkStatus = 'ok';
     slot.checkedWorkday = getWorkdayDateString(now);
     slot.checkedWeekKey = getWorkdayWeekKey(now);
+    slot.flaggedWorkday = null;
     slot.alertSnoozedWorkday = null;
   } else {
     slot.activeCount = slot.activeTarget;
     slot.alertSnoozedWorkday = null;
+    slot.milkAlertPriority = null;
+    slot.flaggedWorkday = null;
     if (fromReserve > 0 && slot.reserveCount !== null) {
       slot.reserveCount = Math.max(0, Math.round((slot.reserveCount - fromReserve) * 100) / 100);
     }
@@ -2363,7 +2750,7 @@ function processSingleQuickClause(
       );
     const hasCheckOkVerb = /\b(?:ok|fine|good|checked)\b/.test(normLower);
     const hasOwnNeedPhrase =
-      /\b(?:needs?|needed|needing|low(?:\s+on)?|half|running\s+low|running\s+out|missing|short(?:\s+on)?|almost\s+out|bring|wait|later)\b/.test(
+      /\b(?:needs?|needed|needing|low(?:\s+on)?|half|running\s+low|running\s+out|missing|short(?:\s+on)?|almost\s+out|bring|wait|later|next\s+run|now|urgent|asap)\b/.test(
         normLower
       ) &&
       !isReplaceVerb &&
@@ -2434,19 +2821,24 @@ function processSingleQuickClause(
       fullness !== null ||
       /\b(?:there\s+(?:is|are)|i\s+(?:see|have|found)|has)\b/.test(normLower);
 
-    // Toss / throw out expired or old milk dates
+    // Toss / throw out expired or old milk dates — and ALWAYS clear old dates when replacing a milk
     const removedExpirations = [];
-    if (effectiveToss) {
+    const existingItemExps = (location.expirations || []).filter((e) => e.itemId === item.id);
+    if (isReplaceVerb) {
+      for (const e of existingItemExps) {
+        removedExpirations.push({ ...e });
+        deleteLocationExpiration(data, location.id, e.id);
+      }
+    } else if (effectiveToss) {
       const expiringDays = data.settings?.expiringSoonDays ?? 3;
-      const itemExps = (location.expirations || []).filter((e) => e.itemId === item.id);
       let toRemoveIds = new Set();
 
-      if (!isReplaceVerb && expDateHit) {
-        for (const e of itemExps) {
+      if (expDateHit) {
+        for (const e of existingItemExps) {
           if (e.date === expDateHit.dateStr) toRemoveIds.add(e.id);
         }
       } else if (/\bexpired\b/.test(normLower)) {
-        for (const e of itemExps) {
+        for (const e of existingItemExps) {
           if (classifyExpiration(e.date, expiringDays, now)?.status === 'expired') {
             toRemoveIds.add(e.id);
           }
@@ -2454,19 +2846,19 @@ function processSingleQuickClause(
       }
 
       if (toRemoveIds.size === 0 && /\bdates\b/.test(normLower)) {
-        for (const e of itemExps) toRemoveIds.add(e.id);
-      } else if (toRemoveIds.size === 0 && itemExps.length > 0 && (effectiveToss && (!expDateHit || isReplaceVerb))) {
-        for (const e of itemExps) {
+        for (const e of existingItemExps) toRemoveIds.add(e.id);
+      } else if (toRemoveIds.size === 0 && existingItemExps.length > 0 && !expDateHit) {
+        for (const e of existingItemExps) {
           if (classifyExpiration(e.date, expiringDays, now)?.status === 'expired') {
             toRemoveIds.add(e.id);
           }
         }
         if (toRemoveIds.size === 0) {
-          toRemoveIds.add(itemExps[0].id);
+          toRemoveIds.add(existingItemExps[0].id);
         }
       }
 
-      for (const e of itemExps) {
+      for (const e of existingItemExps) {
         if (toRemoveIds.has(e.id)) {
           removedExpirations.push({ ...e });
           deleteLocationExpiration(data, location.id, e.id);
@@ -2474,7 +2866,7 @@ function processSingleQuickClause(
       }
 
       // If ONLY tossing out (not also replacing/adding a fresh carton)
-      if (!isReplaceVerb && !effectiveAdd) {
+      if (!effectiveAdd) {
         let nextAfterToss = slotBefore.activeCount;
         if (nextAfterToss !== null && nextAfterToss > 0) {
           const drop = Math.max(1, removedExpirations.length);
@@ -2505,13 +2897,27 @@ function processSingleQuickClause(
     }
 
     if (effectiveOut && !expDateHit && fullness === null) {
+      const clearedForOut = existingItemExps
+        .filter((e) => !removedExpirations.some((r) => r.id === e.id))
+        .map((e) => ({ ...e }));
       setLocationItemCount(data, location.id, item.id, 0, now);
+      const allCleared = [...removedExpirations, ...clearedForOut];
+      const clearNote = allCleared.length
+        ? ` (cleared ${allCleared.length} old ${allCleared.length === 1 ? 'date' : 'dates'})`
+        : '';
       return {
         ok: true,
         location,
         actionContext: { kind: 'out' },
-        reply: `Marked ${locTitle} • ${item.name} as OUT (0)`,
-        undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        reply: `Marked ${locTitle} • ${item.name} as OUT (0)${clearNote}`,
+        undoSnapshot: {
+          kind: 'inventory',
+          locationId: location.id,
+          itemId: item.id,
+          prevSlot: slotBefore,
+          prevLastCheckedAt,
+          removedExpirations: allCleared,
+        },
       };
     }
 
@@ -2686,11 +3092,23 @@ function applySingleUndoSnapshot(data, snap) {
     }
   } else if (snap.kind === 'reminder_add') {
     deleteFloorReminder(data, snap.locationId, snap.reminderId);
+  } else if (snap.kind === 'multi_reminders') {
+    for (const prev of snap.prevStates || []) {
+      const rem = location.reminders?.find((r) => r.id === prev.id);
+      if (rem) {
+        rem.done = prev.done;
+        rem.doneAt = prev.doneAt;
+      }
+    }
   } else if (snap.kind === 'cleaning') {
     if (!data.cleaning) data.cleaning = {};
     data.cleaning[snap.locationId] = { ...snap.prevEntry };
   }
   return true;
+}
+
+export function undoBatchAction(data, snapshot) {
+  return applySingleUndoSnapshot(data, snapshot);
 }
 
 /**

@@ -298,14 +298,6 @@ export function renderSettingsScreen({
 
         <label class="switch-row" style="padding-top:8px;border-top:1px solid var(--border)">
           <div>
-            <div class="field-label">Show weekly cleaning every day</div>
-            <div class="small muted">Normally weekly deep clean and Friday tasks only show on their day.</div>
-          </div>
-          <input type="checkbox" class="switch-input" id="toggle-always-weekly" ${state.settings.alwaysShowWeeklyClean ? 'checked' : ''}>
-        </label>
-
-        <label class="switch-row" style="padding-top:8px;border-top:1px solid var(--border)">
-          <div>
             <div class="field-label">Show Friday reserve refill every day</div>
             <div class="small muted">Normally "Friday reserve refill" only shows on the Bring list on Fridays.</div>
           </div>
@@ -316,7 +308,7 @@ export function renderSettingsScreen({
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Backup & Restore</h3>
         <div class="small muted">Last backup: <strong>${escapeHtml(lastBackupText)}</strong></div>
-        <div class="small muted">Saves one file containing all floors, counts, expiration dates, cleaning logs, reminders, items, and contacts.</div>
+        <div class="small muted">Saves one file containing all floors, counts, expiration dates, photos, reminders, items, and contacts.</div>
         <button type="button" class="btn btn-primary btn-block" id="btn-backup-now">Save Backup File</button>
         <button type="button" class="btn btn-secondary btn-block" id="btn-restore-pick">Restore from Backup File</button>
         <input type="file" id="restore-file-input" class="sr-only-input" accept=".json,application/json">
@@ -353,16 +345,6 @@ export function renderSettingsScreen({
       root.querySelector('#input-exp-days').addEventListener('change', (e) => {
         const cleaned = e.target.value.replace(/[^0-9]/g, '');
         setExpDays(cleaned === '' ? 0 : Number(cleaned));
-      });
-
-      root.querySelector('#toggle-always-weekly').addEventListener('change', async (e) => {
-        state.settings.alwaysShowWeeklyClean = Boolean(e.target.checked);
-        await commit();
-        showToast(
-          state.settings.alwaysShowWeeklyClean
-            ? 'Weekly cleaning shown every day'
-            : 'Weekly cleaning shown on scheduled days only'
-        );
       });
 
       root.querySelector('#toggle-always-reserve').addEventListener('change', async (e) => {
@@ -830,11 +812,6 @@ export function renderEditFloorScreen({
         </label>
 
         <div class="field">
-          <label class="field-label" for="ef-timer">Clean timer (minutes, 0 = none)</label>
-          <input id="ef-timer" type="text" inputmode="numeric" pattern="[0-9]*" class="input" value="${Number(floor.cleanTimerMinutes) || 0}" placeholder="0 or 30">
-        </div>
-
-        <div class="field">
           <label class="field-label" for="ef-espresso-schedule">Espresso &amp; powders schedule</label>
           <select id="ef-espresso-schedule" class="select">
             <option value="daily" ${(floor.espressoPowderSchedule || 'daily') === 'daily' ? 'selected' : ''}>Both runs (Daily)</option>
@@ -869,8 +846,7 @@ export function renderEditFloorScreen({
         floor.inactiveNote = root.querySelector('#ef-inactive-note').value.trim();
         floor.needsCart = root.querySelector('#ef-cart').value;
         floor.hasFruitCheck = Boolean(root.querySelector('#ef-fruit').checked);
-        const rawTimer = root.querySelector('#ef-timer').value.replace(/[^0-9]/g, '');
-        floor.cleanTimerMinutes = rawTimer ? Math.max(0, Number(rawTimer)) : 0;
+        floor.cleanTimerMinutes = 0;
         const schedSel = root.querySelector('#ef-espresso-schedule')?.value;
         floor.espressoPowderSchedule =
           schedSel === 'last_run' || schedSel === 'weekly' ? schedSel : 'daily';
