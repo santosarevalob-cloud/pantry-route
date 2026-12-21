@@ -62,7 +62,7 @@ import {
   undoBringLineDelivered,
   unsnoozeLowAlert,
 } from './logic.js';
-import { getMilkGraphicHtml, getSnackGraphicHtml, getSnackPhotoKey } from './milk-art.js';
+import { getMilkGraphicHtml, getPodGraphicHtml, getSnackGraphicHtml, getSnackPhotoKey } from './milk-art.js';
 import { RUN_TYPES, URGENCY_LEVELS } from './seed-data.js';
 import {
   confirmAction,
@@ -1703,10 +1703,14 @@ export function renderFloorDetailScreen({
     const isSnackCat =
       cat.id === 'cat-snacks' ||
       (sortedItems.length > 0 && sortedItems.some((it) => Boolean(getSnackPhotoKey(it))));
+    const isPodCat =
+      cat.id === 'cat-pods' ||
+      cat.name.toLowerCase().includes('pod');
 
-    if (isSnackCat) {
+    if (isSnackCat || isPodCat) {
+      const gridTestId = isPodCat ? 'pods-grid-section' : 'snacks-grid-section';
       regularSections.push(`
-        <section class="card-stack" data-testid="snacks-grid-section">
+        <section class="card-stack" data-testid="${gridTestId}">
           <div class="section-header-row">
             <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} (${sortedItems.length})</h3>
             ${
@@ -1739,7 +1743,9 @@ export function renderFloorDetailScreen({
                     : cStatus === 'ok'
                     ? '✓'
                     : '—';
-                const graphic = getSnackGraphicHtml(item, 68);
+                const graphic = isPodCat
+                  ? getPodGraphicHtml(item, 64)
+                  : getSnackGraphicHtml(item, 68);
                 return `
                   <button type="button" class="snack-tile ${tileCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
                     <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
@@ -2337,7 +2343,42 @@ export function renderAlertsScreen({
   const waitEntriesAll = [...(alerts.checklistWait || []), ...(alerts.remindersWait || [])];
   const fullyOutAll = alerts.fullyOutOfStock || [];
 
-  const typePills = [
+  // Only expose floors, items, and alert types that actually appear on screen right now
+  const presentFloorIds = new Set();
+  const presentItemIds = new Set();
+  const allVisibleEntries = [
+    ...alerts.expired,
+    ...nowEntriesAll,
+    ...alerts.expiringSoon,
+    ...nextEntriesAll,
+    ...alerts.out,
+    ...alerts.low,
+    ...waitEntriesAll,
+    ...alerts.snoozed,
+  ];
+  for (const entry of allVisibleEntries) {
+    if (entry.location?.id) presentFloorIds.add(entry.location.id);
+    if (entry.item?.id) presentItemIds.add(entry.item.id);
+  }
+  for (const summary of fullyOutAll) {
+    if (summary.item?.id) presentItemIds.add(summary.item.id);
+    for (const m of summary.missingFloors) {
+      if (m.location?.id) presentFloorIds.add(m.location.id);
+    }
+  }
+
+  const filterableFloors = activeFloors.filter((f) => presentFloorIds.has(f.id));
+  const totalPresentCount = alerts.totalCount + alerts.waitCount + alerts.snoozed.length + fullyOutAll.length;
+
+  // Reset any stale filter automatically when its matching alerts clear
+  if (alertFilterState.floorId !== 'all' && !presentFloorIds.has(alertFilterState.floorId)) {
+    alertFilterState.floorId = 'all';
+  }
+  if (alertFilterState.itemId !== 'all' && !presentItemIds.has(alertFilterState.itemId)) {
+    alertFilterState.itemId = 'all';
+  }
+
+  const allTypePills = [
     { id: 'all', label: 'All', count: alerts.totalCount + alerts.waitCount + fullyOutAll.length, tone: '' },
     { id: 'expired', label: 'Expired', count: alerts.expired.length, tone: 'expired' },
     { id: 'now', label: 'Now', count: nowEntriesAll.length, tone: 'now' },
@@ -2348,8 +2389,13 @@ export function renderAlertsScreen({
     { id: 'wait', label: 'Can wait', count: waitEntriesAll.length, tone: 'wait' },
     { id: 'fully_out', label: 'Fully out', count: fullyOutAll.length, tone: 'plum' },
   ];
+  const activeSelectedPill = allTypePills.find((p) => p.id === alertFilterState.type);
+  if (alertFilterState.type !== 'all' && (!activeSelectedPill || activeSelectedPill.count === 0)) {
+    alertFilterState.type = 'all';
+  }
+  const typePills = allTypePills.filter((p) => p.id === 'all' || p.count > 0);
 
-  // Build <optgroup> item filter options grouped by category (Milks first)
+  // Build <optgroup> item filter options containing ONLY items currently present in alerts (Milks first)
   const sortedCategories = [...(state.categories || [])].sort((a, b) => {
     const aMilk = a.id === 'cat-milk' || a.name.toLowerCase() === 'milk';
     const bMilk = b.id === 'cat-milk' || b.name.toLowerCase() === 'milk';
@@ -2358,7 +2404,9 @@ export function renderAlertsScreen({
   });
   const itemOptGroupsHtml = sortedCategories
     .map((cat) => {
-      const catItems = (state.items || []).filter((it) => it.categoryId === cat.id);
+      const catItems = (state.items || []).filter(
+        (it) => it.categoryId === cat.id && presentItemIds.has(it.id)
+      );
       if (!catItems.length) return '';
       return `<optgroup label="${escapeHtml(cat.name)}">${catItems
         .map(
@@ -2376,7 +2424,9 @@ export function renderAlertsScreen({
     </div>
   `;
 
-  const filtersHtml = `
+  const filtersHtml =
+    totalPresentCount > 0
+      ? `
     <section class="alert-filters-card" aria-label="Filter alerts" data-testid="alert-filters">
       <div class="alert-search-wrap">
         <span class="alert-search-icon">${SEARCH_ICON_SVG}</span>
@@ -2394,7 +2444,7 @@ export function renderAlertsScreen({
       <div class="alert-filter-selects">
         <select id="alert-filter-floor" class="alert-filter-select" aria-label="Filter by floor">
           <option value="all"${alertFilterState.floorId === 'all' ? ' selected' : ''}>All floors</option>
-          ${activeFloors
+          ${filterableFloors
             .map(
               (f) =>
                 `<option value="${escapeHtml(f.id)}"${alertFilterState.floorId === f.id ? ' selected' : ''}>${escapeHtml(formatLocationTitle(f))}</option>`
@@ -2406,24 +2456,31 @@ export function renderAlertsScreen({
           ${itemOptGroupsHtml}
         </select>
       </div>
-      <div class="alert-filter-pills" role="tablist" aria-label="Filter by alert type">
-        ${typePills
-          .map(
-            (p) => `
-              <button
-                type="button"
-                role="tab"
-                aria-selected="${alertFilterState.type === p.id ? 'true' : 'false'}"
-                class="alert-filter-pill${p.tone ? ` tone-${p.tone}` : ''}${alertFilterState.type === p.id ? ' is-active' : ''}"
-                data-alert-type="${escapeHtml(p.id)}"
-              >${escapeHtml(p.label)} (${p.count})</button>
-            `
-          )
-          .join('')}
-      </div>
+      ${
+        typePills.length > 1
+          ? `
+            <div class="alert-filter-pills" role="tablist" aria-label="Filter by alert type">
+              ${typePills
+                .map(
+                  (p) => `
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected="${alertFilterState.type === p.id ? 'true' : 'false'}"
+                      class="alert-filter-pill${p.tone ? ` tone-${p.tone}` : ''}${alertFilterState.type === p.id ? ' is-active' : ''}"
+                      data-alert-type="${escapeHtml(p.id)}"
+                    >${escapeHtml(p.label)} (${p.count})</button>
+                  `
+                )
+                .join('')}
+            </div>
+          `
+          : ''
+      }
       <div class="alert-filter-meta" id="alert-filter-meta" hidden></div>
     </section>
-  `;
+  `
+      : '';
 
   let priorityTargets = new Map();
   let photoTargets = new Map();
@@ -2476,18 +2533,12 @@ export function renderAlertsScreen({
     const matchesFullyOut = (summary) => {
       if (selItem !== 'all' && summary.item.id !== selItem) return false;
       if (selFloor !== 'all') {
-        const onFloor =
-          summary.missingFloors.some((m) => m.location.id === selFloor) ||
-          summary.uncountedFloors.some((u) => u.location.id === selFloor) ||
-          summary.stockedFloors.some((s) => s.location.id === selFloor);
-        if (!onFloor) return false;
+        const missingHere = summary.missingFloors.some((m) => m.location.id === selFloor);
+        if (!missingHere) return false;
       }
       if (q) {
         const catName = categoryMap.get(summary.item.categoryId)?.name || '';
-        const floorNames = [
-          ...summary.missingFloors.map((m) => formatLocationTitle(m.location)),
-          ...summary.uncountedFloors.map((u) => formatLocationTitle(u.location)),
-        ].join(' ');
+        const floorNames = summary.missingFloors.map((m) => formatLocationTitle(m.location)).join(' ');
         const hay = `${summary.item.name} ${catName} ${floorNames} fully out of stock`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -2844,6 +2895,7 @@ export function renderAlertsScreen({
       const metaEl = root.querySelector('#alert-filter-meta');
 
       const updateMeta = (hasFilter, shownCount) => {
+        if (!metaEl) return;
         if (!hasFilter) {
           metaEl.hidden = true;
           metaEl.innerHTML = '';
@@ -2859,10 +2911,10 @@ export function renderAlertsScreen({
           alertFilterState.floorId = 'all';
           alertFilterState.itemId = 'all';
           alertFilterState.type = 'all';
-          searchInput.value = '';
-          searchClear.hidden = true;
-          floorSelect.value = 'all';
-          itemSelect.value = 'all';
+          if (searchInput) searchInput.value = '';
+          if (searchClear) searchClear.hidden = true;
+          if (floorSelect) floorSelect.value = 'all';
+          if (itemSelect) itemSelect.value = 'all';
           root.querySelectorAll('[data-alert-type]').forEach((b) => {
             const active = b.dataset.alertType === 'all';
             b.classList.toggle('is-active', active);
@@ -2958,23 +3010,23 @@ export function renderAlertsScreen({
       bindResultListeners();
 
       // Update only #alerts-results while typing so the iPhone keyboard never drops focus
-      searchInput.addEventListener('input', () => {
+      searchInput?.addEventListener('input', () => {
         alertFilterState.search = searchInput.value;
-        searchClear.hidden = !alertFilterState.search;
+        if (searchClear) searchClear.hidden = !alertFilterState.search;
         refreshResults();
       });
-      searchClear.addEventListener('click', () => {
+      searchClear?.addEventListener('click', () => {
         alertFilterState.search = '';
-        searchInput.value = '';
+        if (searchInput) searchInput.value = '';
         searchClear.hidden = true;
         refreshResults();
-        searchInput.focus();
+        searchInput?.focus();
       });
-      floorSelect.addEventListener('change', () => {
+      floorSelect?.addEventListener('change', () => {
         alertFilterState.floorId = floorSelect.value;
         refreshResults();
       });
-      itemSelect.addEventListener('change', () => {
+      itemSelect?.addEventListener('change', () => {
         alertFilterState.itemId = itemSelect.value;
         refreshResults();
       });

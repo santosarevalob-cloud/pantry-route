@@ -86,3 +86,48 @@ export function getSnackGraphicHtml(item, size = 64) {
   }
   return '';
 }
+
+/**
+ * Pod photo registry for Nespresso & Flavia flavors.
+ * Add entries here when real flavor names & local PNGs are added under ./icons/pods/.
+ */
+const POD_PHOTO_MAP = {};
+
+export function getPodPhotoKey(item) {
+  if (!item) return null;
+  return POD_PHOTO_MAP[item.id] || null;
+}
+
+export function getPodGraphicHtml(item, size = 64) {
+  const key = getPodPhotoKey(item);
+  const title = escapeHtml(item?.name || 'Pod');
+  if (key) {
+    return `<img class="snack-photo-img" src="./icons/pods/${key}.png" alt="${title}" style="width:${size}px;height:${size}px" decoding="async">`;
+  }
+
+  const text = `${item?.id || ''} ${item?.name || ''}`.toLowerCase();
+  if (text.includes('flavia')) {
+    // Offline Flavia freshpack foil sachet placeholder
+    return `
+      <svg class="pod-placeholder-svg" width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" role="img" aria-label="${title}">
+        <rect x="13" y="8" width="38" height="48" rx="6" fill="#2F5D4E" stroke="#1E3F35" stroke-width="2"/>
+        <path d="M13 17H51" stroke="#A7C9BC" stroke-width="2" stroke-dasharray="3 2"/>
+        <path d="M13 48H51" stroke="#A7C9BC" stroke-width="2"/>
+        <circle cx="32" cy="33" r="9.5" fill="#E8F0EC" fill-opacity="0.92"/>
+        <path d="M27.5 34.5C28.8 31.2 31.2 29.8 34.2 30.2C33.8 33.4 32 35.8 27.5 34.5Z" fill="#2F5D4E"/>
+        <path d="M31.5 34.8C32.2 33 34.2 32 36.2 32.3C35.8 34.3 34 35.8 31.5 34.8Z" fill="#5A8B7A"/>
+      </svg>
+    `;
+  }
+
+  // Offline Nespresso / generic coffee capsule placeholder
+  return `
+    <svg class="pod-placeholder-svg" width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" role="img" aria-label="${title}">
+      <ellipse cx="32" cy="46" rx="22" ry="7" fill="#1F1916" fill-opacity="0.16"/>
+      <path d="M12 45L19.5 18.5C21 13.5 26 11 32 11C38 11 43 13.5 44.5 18.5L52 45H12Z" fill="#6B442A" stroke="#422818" stroke-width="2" stroke-linejoin="round"/>
+      <ellipse cx="32" cy="45" rx="21.5" ry="5.5" fill="#A07554" stroke="#422818" stroke-width="2"/>
+      <path d="M23.5 19.5C25 16.5 28.2 15 32 15" stroke="#C69D7C" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="32" cy="31" r="6" fill="#3D2618" fill-opacity="0.35"/>
+    </svg>
+  `;
+}

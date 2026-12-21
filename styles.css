@@ -1670,7 +1670,8 @@ a {
 .snack-tile.is-ok { border-color: var(--green-border); background: var(--green-bg); }
 .snack-tile.is-ok .milk-tile-badge { background: var(--green); color: #ffffff; }
 
-.snack-photo-img {
+.snack-photo-img,
+.pod-placeholder-svg {
   object-fit: contain;
   display: block;
 }

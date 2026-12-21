@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v32'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v321'
 );
 
 const MIME_TYPES = {
@@ -274,6 +274,9 @@ async function runTests() {
       'Service worker did not activate'
     );
 
+    // 0. With zero alerts on initial fresh load, filter card stays hidden cleanly
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="alert-filters"]') === null`), true);
+
     // 1. Seed rich alert scenario via Quick Log
     await runQuickDock(cdp, '2% milk 12/10 on floor 16'); // Expired
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Dec 10')`));
@@ -289,9 +292,19 @@ async function runTests() {
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Can wait')`));
     await cdp.eval(`document.querySelector('#dock-dismiss-btn')?.click()`);
 
-    // 2. Verify exact alert order & new filters card (no Reserve Low anywhere!)
+    // 2. Verify exact alert order & dynamic filters (only alerts on screen!)
     assert.equal(await cdp.eval(`document.querySelector('[data-testid="alert-filters"]') !== null`), true);
     assert.equal(await cdp.eval(`document.body.innerText.includes('Reserve Low')`), false);
+    const filterOptions = await cdp.eval(`({
+      floors: Array.from(document.querySelectorAll('#alert-filter-floor option')).map(o => o.textContent),
+      items: Array.from(document.querySelectorAll('#alert-filter-item option')).map(o => o.textContent),
+      pills: Array.from(document.querySelectorAll('[data-alert-type]')).map(b => b.dataset.alertType),
+    })`);
+    assert.deepEqual(filterOptions.floors, ['All floors', 'Floor 27 - Front', 'Floor 17', 'Floor 16']);
+    assert.equal(filterOptions.floors.includes('Floor 19'), false, 'Floor 19 has no alerts and must not appear');
+    assert.equal(filterOptions.items.includes('Plates'), false, 'Plates has no alerts and must not appear');
+    assert.deepEqual(filterOptions.items, ['All items', '2%', 'Silk Oat', 'White Sugar', 'Splenda', 'Raw Sugar']);
+    assert.equal(filterOptions.pills.includes('soon'), false, 'Zero-count Soon pill should not appear');
     const sectionOrder = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
     assert.deepEqual(
       sectionOrder,
@@ -381,13 +394,23 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Bring 375x667 Light');
 
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.1'`));
     assert.equal(await cdp.eval(`document.querySelector('#toggle-always-reserve') === null`), true);
     assert.equal(await cdp.eval(`document.body.innerText.toLowerCase().includes('friday reserve')`), false);
 
-    // 5. Mark Floor 27 - Front complete -> check green highlight on Floors list & green banner on Floor Detail!
+    // 5. Verify Pods picture-tile grid on Floor 27 - Front (Nespresso) & Floor 21 - Room 2140 (Flavia)
+    await cdp.eval(`window.location.hash = 'floor:loc-21-2140'`);
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 21 - Room 2140'`));
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"]') !== null`), true);
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"] .pod-placeholder-svg') !== null`), true);
+    await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"]').scrollIntoView({ block: 'center' })`);
+    await new Promise((r) => setTimeout(r, 120));
+    await saveScreenshot(cdp, '03-floor2140-pods-grid-375-light.png');
+
+    // Mark Floor 27 - Front complete -> check green highlight on Floors list & green banner on Floor Detail!
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Front'`));
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"] .pod-placeholder-svg') !== null`), true);
     await cdp.eval(`document.querySelector('#btn-finish-floor').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('#ff-finish-anyway') !== null || document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`));
     if (await cdp.eval(`document.querySelector('#ff-finish-anyway') !== null`)) {
@@ -444,26 +467,26 @@ async function runTests() {
     await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Out of Milk"]') !== null`));
     await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Low Milk"]') !== null`));
 
-    // 8. Update check 3.2.0 -> 3.2.1 preserves data
+    // 8. Update check 3.2.1 -> 3.2.2 preserves data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.2.0';", "const APP_VERSION = '3.2.1';");
+    swText = swText.replace("const APP_VERSION = '3.2.1';", "const APP_VERSION = '3.2.2';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.2.0';", "export const APP_VERSION = '3.2.1';");
+    verText = verText.replace("export const APP_VERSION = '3.2.1';", "export const APP_VERSION = '3.2.2';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.1'`));
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.2'`),
       12000,
-      'App did not update to Version 3.2.1'
+      'App did not update to Version 3.2.2'
     );
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Expired"]') !== null`));
 
-    console.log('All v3.2.0 E2E checks passed (alert filters & focus, fully out of stock workflow + back in stock, reserve removed everywhere, completed floor green highlight, horizontal swipe + pager navigation, 3.2.0 -> 3.2.1 update)!');
+    console.log('All v3.2.1 E2E checks passed (dynamic alert filters only show on-screen alerts, zero-count pills hidden, Pods picture grid ready, fully out of stock workflow, reserve removed, completed floor green highlight, swipe + pager, 3.2.1 -> 3.2.2 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});
