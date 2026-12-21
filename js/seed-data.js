@@ -26,7 +26,6 @@ export function isChecklistSupplyItem(item) {
 export const BRING_TIMINGS = [
   { id: 'morning', label: 'Morning (6:30 AM)' },
   { id: 'finishing', label: 'Finishing (12:00 PM)' },
-  { id: 'friday_reserve', label: 'Friday reserve refill' },
 ];
 
 export const LEVEL_STEPS = [
@@ -1167,5 +1166,6 @@ export function createInitialData(now = new Date()) {
     bringPickedUp: {},
     contacts: [],
     quickLog: [],
+    fullyOutOfStockItemIds: [],
   };
 }

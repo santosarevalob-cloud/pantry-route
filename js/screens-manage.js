@@ -284,7 +284,7 @@ export function renderSettingsScreen({
       </section>
 
       <section class="card card-stack">
-        <h3 class="section-heading" style="margin-top:0">Alerts & Friday Rules</h3>
+        <h3 class="section-heading" style="margin-top:0">Alerts</h3>
 
         <div class="field">
           <div class="field-label">Expiring soon warning (days)</div>
@@ -295,14 +295,6 @@ export function renderSettingsScreen({
             <button type="button" class="step-btn" id="btn-exp-days-plus" aria-label="Increase expiring soon days">+</button>
           </div>
         </div>
-
-        <label class="switch-row" style="padding-top:8px;border-top:1px solid var(--border)">
-          <div>
-            <div class="field-label">Show Friday reserve refill every day</div>
-            <div class="small muted">Normally "Friday reserve refill" only shows on the Bring list on Fridays.</div>
-          </div>
-          <input type="checkbox" class="switch-input" id="toggle-always-reserve" ${state.settings.alwaysShowFridayReserve ? 'checked' : ''}>
-        </label>
       </section>
 
       <section class="card card-stack">
@@ -345,16 +337,6 @@ export function renderSettingsScreen({
       root.querySelector('#input-exp-days').addEventListener('change', (e) => {
         const cleaned = e.target.value.replace(/[^0-9]/g, '');
         setExpDays(cleaned === '' ? 0 : Number(cleaned));
-      });
-
-      root.querySelector('#toggle-always-reserve').addEventListener('change', async (e) => {
-        state.settings.alwaysShowFridayReserve = Boolean(e.target.checked);
-        await commit();
-        showToast(
-          state.settings.alwaysShowFridayReserve
-            ? 'Friday reserve refill shown every day'
-            : 'Friday reserve refill shown on Fridays only'
-        );
       });
 
       root.querySelector('#btn-backup-now').addEventListener('click', async () => {

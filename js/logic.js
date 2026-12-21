@@ -396,13 +396,113 @@ export function getReserveStockStatus(entry, item) {
 }
 
 /**
+ * Building-wide "Fully Out of Stock" workflow (e.g. warehouse has no oat milk at all).
+ */
+export function isItemFullyOutOfStock(data, itemId) {
+  return Array.isArray(data?.fullyOutOfStockItemIds) && data.fullyOutOfStockItemIds.includes(itemId);
+}
+
+export function setItemFullyOutOfStock(data, itemId, outOfStock = true) {
+  if (!data || !itemId) return { changed: false, undoSnapshot: null };
+  const prevList = Array.isArray(data.fullyOutOfStockItemIds) ? [...data.fullyOutOfStockItemIds] : [];
+  const nextSet = new Set(prevList);
+  const had = nextSet.has(itemId);
+  if (outOfStock) {
+    if (had) return { changed: false, undoSnapshot: null };
+    nextSet.add(itemId);
+  } else {
+    if (!had) return { changed: false, undoSnapshot: null };
+    nextSet.delete(itemId);
+  }
+  data.fullyOutOfStockItemIds = Array.from(nextSet);
+  return {
+    changed: true,
+    undoSnapshot: { kind: 'fully_out', prevList },
+  };
+}
+
+/**
+ * Checks every active floor for a fully out-of-stock item and separates:
+ * - missingFloors: OUT (0), Low, Needed now, Needed next run, Can wait
+ * - uncountedFloors: not counted / not checked yet
+ * - stockedFloors: currently fine / stocked / always bring
+ */
+export function getFullyOutOfStockSummary(data, itemId, now = new Date()) {
+  const item = (data.items || []).find((it) => it.id === itemId);
+  if (!item) return null;
+  const categoryMap = buildCategoryMap(data.categories);
+  const missingFloors = [];
+  const uncountedFloors = [];
+  const stockedFloors = [];
+
+  for (const location of data.locations || []) {
+    if (!location.active) continue;
+    if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
+    const entry = getLocationItemEntry(location, item);
+
+    if (isChecklistSupplyItem(item)) {
+      const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
+      if (cStatus === 'now' || cStatus === 'next' || cStatus === 'wait') {
+        missingFloors.push({
+          location,
+          status: cStatus,
+          reason: getUrgencyMeta(cStatus).shortLabel,
+          rank: getUrgencyRank(cStatus),
+          entry,
+        });
+      } else if (cStatus === 'ok' || cStatus === 'always_bring') {
+        stockedFloors.push({ location, entry });
+      } else {
+        uncountedFloors.push({ location, entry });
+      }
+      continue;
+    }
+
+    const stockStatus = getItemStockStatus(entry, item);
+    if (stockStatus === 'out') {
+      missingFloors.push({
+        location,
+        status: 'out',
+        reason: 'OUT (0)',
+        rank: 1,
+        entry,
+      });
+    } else if (stockStatus === 'low') {
+      missingFloors.push({
+        location,
+        status: 'low',
+        reason: `Low (${formatAmount(entry.activeCount, 'count')})`,
+        rank: 2,
+        entry,
+      });
+    } else if (stockStatus === 'ok' || stockStatus === 'always_bring') {
+      stockedFloors.push({ location, entry });
+    } else {
+      uncountedFloors.push({ location, entry });
+    }
+  }
+
+  missingFloors.sort((a, b) => a.rank - b.rank);
+
+  return {
+    item,
+    missingFloors,
+    uncountedFloors,
+    stockedFloors,
+    totalEnabledFloors: missingFloors.length + uncountedFloors.length + stockedFloors.length,
+  };
+}
+
+/**
  * Computes all alerts dynamically from Active stock, expirations, and machine milk dates.
- * Alerts use Active; Reserve low is tracked in its own separate list (`reserveLow`).
+ * Reserve tracking has been removed. Items marked fully out of stock are collected
+ * into `fullyOutOfStock` at the bottom (keeping any expired milk dates visible).
  */
 export function computeAlerts(data, now = new Date()) {
   const categoryMap = buildCategoryMap(data.categories);
   const itemMap = buildItemMap(data.items);
   const expiringSoonDays = data.settings?.expiringSoonDays ?? 3;
+  const fullyOutSet = new Set(Array.isArray(data.fullyOutOfStockItemIds) ? data.fullyOutOfStockItemIds : []);
 
   const expired = [];
   const expiringSoon = [];
@@ -425,10 +525,10 @@ export function computeAlerts(data, now = new Date()) {
 
     let locationAlertCount = 0;
     let locationWaitCount = 0;
-    let locationReserveCount = 0;
 
     for (const item of data.items || []) {
       if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
+      if (fullyOutSet.has(item.id)) continue;
       const entry = getLocationItemEntry(location, item);
 
       if (isChecklistSupplyItem(item)) {
@@ -521,18 +621,6 @@ export function computeAlerts(data, now = new Date()) {
           low.push({ type: 'low', location, item, entry });
           locationAlertCount += 1;
         }
-      }
-
-      const resStatus = getReserveStockStatus(entry, item);
-      if (resStatus === 'empty' || resStatus === 'low') {
-        reserveLow.push({
-          type: 'reserve_low',
-          reserveStatus: resStatus,
-          location,
-          item,
-          entry,
-        });
-        locationReserveCount += 1;
       }
     }
 
@@ -627,11 +715,17 @@ export function computeAlerts(data, now = new Date()) {
 
     countsByLocation[location.id] = locationAlertCount;
     waitCountsByLocation[location.id] = locationWaitCount;
-    reserveCountsByLocation[location.id] = locationReserveCount;
+    reserveCountsByLocation[location.id] = 0;
   }
 
   expired.sort((a, b) => a.daysLeft - b.daysLeft);
   expiringSoon.sort((a, b) => a.daysLeft - b.daysLeft);
+
+  const fullyOutOfStock = [];
+  for (const itemId of fullyOutSet) {
+    const summary = getFullyOutOfStockSummary(data, itemId, now);
+    if (summary) fullyOutOfStock.push(summary);
+  }
 
   const totalCount =
     expired.length +
@@ -658,6 +752,7 @@ export function computeAlerts(data, now = new Date()) {
     remindersWait,
     snoozed,
     reserveLow,
+    fullyOutOfStock,
     countsByLocation,
     waitCountsByLocation,
     reserveCountsByLocation,
@@ -715,8 +810,7 @@ export function getLocationStatusSummary(
 
   const hasOrange =
     hasNextOrSoon ||
-    alerts.low.some((a) => a.location.id === location.id) ||
-    alerts.reserveLow.some((a) => a.location.id === location.id);
+    alerts.low.some((a) => a.location.id === location.id);
 
   const hasBlue =
     (alerts.checklistWait || []).some((a) => a.location.id === location.id) ||
@@ -769,7 +863,8 @@ export function makeBringKey(locationId, itemId, kind = 'active') {
  * Builds the Bring List.
  * By default shows ONLY primary items: Needed now + Needed next run (supplies, reminders,
  * and milk alerts explicitly set to Needed now / Needed next run).
- * Optional toggles pull in Out of milk, Low milk, Can wait, Always bring, and Friday reserve.
+ * Optional toggles pull in Out of milk, Low milk, Can wait, and Always bring.
+ * Reserve tracking has been removed, and items marked Fully Out of Stock are held back cleanly.
  */
 export function computeBringList(
   data,
@@ -779,21 +874,19 @@ export function computeBringList(
     includeLow = false,
     includeWait = false,
     includeAlways = false,
-    includeReserve = false,
   } = {}
 ) {
   const categoryMap = buildCategoryMap(data.categories);
   const pickedUpMap = data.bringPickedUp || {};
   const activeLocations = (data.locations || []).filter((loc) => loc.active);
-  const showFridayReserve = shouldShowFridayReserveRefill(
-    now,
-    data.settings?.alwaysShowFridayReserve
-  );
+  const fullyOutSet = new Set(Array.isArray(data.fullyOutOfStockItemIds) ? data.fullyOutOfStockItemIds : []);
+  const fullyOutSkippedItems = (data.items || [])
+    .filter((it) => fullyOutSet.has(it.id))
+    .map((it) => ({ id: it.id, name: it.name }));
 
-  // Initialize timing group buckets
+  // Initialize timing group buckets (Morning & Finishing)
   const groupBuckets = new Map();
   for (const timing of BRING_TIMINGS) {
-    if (timing.id === 'friday_reserve' && !showFridayReserve) continue;
     groupBuckets.set(timing.id, {
       id: timing.id,
       label: timing.label,
@@ -810,7 +903,6 @@ export function computeBringList(
     low: 0,
     wait: 0,
     always: 0,
-    reserve: 0,
   };
 
   function addLineToGroup(groupId, location, item, line) {
@@ -851,23 +943,20 @@ export function computeBringList(
   for (const location of activeLocations) {
     for (const item of data.items || []) {
       if (!isItemEnabledOnLocation(location, item, categoryMap)) continue;
+      if (fullyOutSet.has(item.id)) continue;
 
       const entry = getLocationItemEntry(location, item);
       const rawTiming = item.bringTiming || 'finishing';
       const timingId =
-        rawTiming === 'midday' || rawTiming === 'last_run' ? 'finishing' : rawTiming;
-      let reserveConsumed = 0;
+        rawTiming === 'midday' || rawTiming === 'last_run' || rawTiming === 'friday_reserve'
+          ? 'finishing'
+          : rawTiming;
 
       if (isChecklistSupplyItem(item)) {
         const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
         if (cStatus === 'now' || cStatus === 'next') {
           counts.primary += 1;
-          const targetGroup =
-            cStatus === 'now'
-              ? 'morning'
-              : timingId === 'friday_reserve' && !showFridayReserve
-              ? 'finishing'
-              : timingId;
+          const targetGroup = cStatus === 'now' ? 'morning' : timingId;
           const key = makeBringKey(location.id, item.id, 'active');
           const pickedUp = Boolean(pickedUpMap[key]);
           addLineToGroup(targetGroup, location, item, {
@@ -906,13 +995,12 @@ export function computeBringList(
             });
           }
         } else if (cStatus === 'always_bring') {
-          const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
-          if (targetGroup && groupBuckets.has(targetGroup)) {
+          if (groupBuckets.has(timingId)) {
             counts.always += 1;
             if (includeAlways) {
               const key = makeBringKey(location.id, item.id, 'active');
               const pickedUp = Boolean(pickedUpMap[key]);
-              addLineToGroup(targetGroup, location, item, {
+              addLineToGroup(timingId, location, item, {
                 item,
                 key,
                 pickedUp,
@@ -932,15 +1020,14 @@ export function computeBringList(
         continue;
       }
 
-      // Milk & Reserve tracked items
+      // Milk items
       if (entry.alwaysBring) {
-        const targetGroup = timingId === 'friday_reserve' && !showFridayReserve ? null : timingId;
-        if (targetGroup && groupBuckets.has(targetGroup)) {
+        if (groupBuckets.has(timingId)) {
           counts.always += 1;
           if (includeAlways) {
             const key = makeBringKey(location.id, item.id, 'active');
             const pickedUp = Boolean(pickedUpMap[key]);
-            addLineToGroup(targetGroup, location, item, {
+            addLineToGroup(timingId, location, item, {
               item,
               key,
               pickedUp,
@@ -964,12 +1051,6 @@ export function computeBringList(
           const isSnoozedLow = status === 'low' && !override && isItemAlertSnoozed(entry, now);
           const needed = Math.max(0, entry.activeTarget - entry.activeCount);
           if (needed > 0 && !isSnoozedLow) {
-            const availReserve =
-              entry.reserveEnabled && entry.reserveCount !== null ? Math.max(0, entry.reserveCount) : 0;
-            const fromReserve = Math.min(needed, availReserve);
-            const fromCart = Math.max(0, needed - fromReserve);
-            reserveConsumed = fromReserve;
-
             const effectiveStatus = override || status;
             let includeLine = false;
             let bucketTag = status;
@@ -1006,41 +1087,13 @@ export function computeBringList(
                 isAlwaysBring: false,
                 isReserveRefill: false,
                 priorityRank: getUrgencyRank(effectiveStatus),
-                fromReserve,
-                fromCart,
+                fromReserve: 0,
+                fromCart: needed,
                 totalNeeded: needed,
                 activeCount: entry.activeCount,
                 activeTarget: entry.activeTarget,
               });
             }
-          }
-        }
-      }
-
-      // Friday Reserve Refill (restocking floor reserves on Fridays or when setting is ON)
-      if (showFridayReserve && entry.reserveEnabled && entry.reserveCount !== null) {
-        const remainingReserve = Math.max(0, entry.reserveCount - reserveConsumed);
-        const reserveNeeded = Math.max(0, entry.reserveTarget - remainingReserve);
-        if (reserveNeeded > 0) {
-          counts.reserve += 1;
-          if (includeReserve) {
-            const key = makeBringKey(location.id, item.id, 'reserve');
-            const pickedUp = Boolean(pickedUpMap[key]);
-            addLineToGroup('friday_reserve', location, item, {
-              item,
-              key,
-              pickedUp,
-              status: remainingReserve === 0 ? 'out' : 'low',
-              bucketTag: 'reserve',
-              isAlwaysBring: false,
-              isReserveRefill: true,
-              priorityRank: remainingReserve === 0 ? 3 : 6,
-              fromReserve: 0,
-              fromCart: reserveNeeded,
-              totalNeeded: reserveNeeded,
-              reserveCount: remainingReserve,
-              reserveTarget: entry.reserveTarget,
-            });
           }
         }
       }
@@ -1152,7 +1205,8 @@ export function computeBringList(
     lines: allLines,
     counts,
     canWaitLines,
-    showFridayReserve,
+    fullyOutSkippedItems,
+    showFridayReserve: false,
     totalLines,
     remainingLines,
     pickedUpLines,
@@ -1930,6 +1984,19 @@ export function getFloorRunningTimers(location, now = new Date(), data = null) {
     }
   }
   return timers;
+}
+
+/**
+ * Returns the sequential previous (delta = -1) or next (delta = +1) active floor
+ * in route order without wrapping around.
+ */
+export function getAdjacentActiveFloor(data, currentLocationId, delta = 1) {
+  const active = (data.locations || []).filter((l) => l.active);
+  const idx = active.findIndex((l) => l.id === currentLocationId);
+  if (idx < 0) return null;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= active.length) return null;
+  return active[targetIdx];
 }
 
 /**
@@ -3114,6 +3181,10 @@ function applySingleUndoSnapshot(data, snap) {
     }
     return true;
   }
+  if (snap.kind === 'fully_out') {
+    data.fullyOutOfStockItemIds = Array.isArray(snap.prevList) ? [...snap.prevList] : [];
+    return true;
+  }
 
   const location = data.locations.find((l) => l.id === snap.locationId);
   if (!location) return false;
@@ -3181,6 +3252,34 @@ export function applyQuickLogCommand(
   }
 
   if (!Array.isArray(data.quickLog)) data.quickLog = [];
+
+  // Building-wide "fully out of stock" / "back in stock" shortcut (no floor number required!)
+  const lowWhole = normalizeDictationText(text);
+  const asksFullyOut = /\b(?:fully\s+out(?:\s+of\s+stock)?|completely\s+out(?:\s+of\s+stock)?|out\s+of\s+stock\s+everywhere|out\s+everywhere|no\s+more\s+.+\s+anywhere)\b/.test(lowWhole);
+  const asksBackIn = /\b(?:back\s+in\s+stock|in\s+stock\s+again|no\s+longer\s+out)\b/.test(lowWhole);
+  if (asksFullyOut || asksBackIn) {
+    const globalItemHit = findItemInQuickText(data.items, text);
+    if (globalItemHit) {
+      const targetOut = asksFullyOut && !asksBackIn;
+      const { undoSnapshot } = setItemFullyOutOfStock(data, globalItemHit.item.id, targetOut);
+      const summary = getFullyOutOfStockSummary(data, globalItemHit.item.id, now);
+      const reply = targetOut
+        ? `Marked ${globalItemHit.item.name} fully out of stock (${summary?.missingFloors.length || 0} missing).`
+        : `${globalItemHit.item.name} marked back in stock.`;
+      const logEntry = {
+        id: generateId('qlog'),
+        text,
+        reply,
+        locationId: null,
+        createdAt: now.toISOString(),
+        undoSnapshot,
+        undone: false,
+      };
+      data.quickLog.unshift(logEntry);
+      if (data.quickLog.length > 12) data.quickLog.length = 12;
+      return { ok: true, message: reply, entry: logEntry };
+    }
+  }
 
   const clauses = splitQuickLogClauses(text, now, data.items);
 

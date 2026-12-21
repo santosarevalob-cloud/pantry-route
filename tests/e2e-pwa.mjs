@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v31'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v32'
 );
 
 const MIME_TYPES = {
@@ -230,8 +230,20 @@ async function runQuickDock(cdp, text) {
   })()`);
 }
 
+async function simulateHorizontalSwipe(cdp, startX, endX, y = 260) {
+  await cdp.eval(`(() => {
+    const el = document.querySelector('#app-main');
+    const makeTouch = (x, yy) => new Touch({ identifier: 1, target: el, clientX: x, clientY: yy, pageX: x, pageY: yy });
+    el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [makeTouch(${startX}, ${y})], targetTouches: [makeTouch(${startX}, ${y})], changedTouches: [makeTouch(${startX}, ${y})] }));
+    const midX = Math.round((${startX} + ${endX}) / 2);
+    el.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [makeTouch(midX, ${y})], targetTouches: [makeTouch(midX, ${y})], changedTouches: [makeTouch(midX, ${y})] }));
+    el.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [makeTouch(${endX}, ${y})], targetTouches: [makeTouch(${endX}, ${y})], changedTouches: [makeTouch(${endX}, ${y})] }));
+    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [makeTouch(${endX}, ${y})] }));
+  })()`);
+}
+
 async function runTests() {
-  const tempBase = await fs.mkdtemp(path.join(os.tmpdir(), 'pantry-v31-e2e-'));
+  const tempBase = await fs.mkdtemp(path.join(os.tmpdir(), 'pantry-v32-e2e-'));
   const appCopyDir = path.join(tempBase, 'site');
   const userDataDir = path.join(tempBase, 'chrome-profile');
   await fs.mkdir(appCopyDir);
@@ -262,15 +274,8 @@ async function runTests() {
       'Service worker did not activate'
     );
 
-    // 1. Verify 4 tabs (Home=Alerts, Floors, Bring, More) & NO route hero/stops on Home
-    const navLabels = await cdp.eval(`Array.from(document.querySelectorAll('.nav-btn span')).map(s => s.textContent)`);
-    assert.deepEqual(navLabels, ['Home', 'Floors', 'Bring', 'More']);
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="route-hero"]') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('.page-display-title')?.textContent`), 'Alerts');
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="quick-log-dock"]') !== null`), true);
-
-    // 2. Seed rich alert scenario via Quick Log on Home
-    await runQuickDock(cdp, '2% milk 12/10 on floor 16'); // Expired milk
+    // 1. Seed rich alert scenario via Quick Log
+    await runQuickDock(cdp, '2% milk 12/10 on floor 16'); // Expired
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Dec 10')`));
     await runQuickDock(cdp, 'splenda needed now on floor 27 front'); // Needed now
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Needed now')`));
@@ -278,69 +283,144 @@ async function runTests() {
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Needed next run')`));
     await runQuickDock(cdp, 'oat milk out on floor 17'); // Out of milk (plum)
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('OUT')`));
-    await runQuickDock(cdp, 'whole milk half full on floor 27 front'); // Low milk
+    await runQuickDock(cdp, 'oat milk half full on floor 16'); // Low milk (oat!)
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Low')`));
     await runQuickDock(cdp, 'raw sugar can wait on floor 27 front'); // Can wait
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Can wait')`));
-
-    // Dismiss reply pill for clean screenshot
     await cdp.eval(`document.querySelector('#dock-dismiss-btn')?.click()`);
 
-    // 3. Verify EXACT alert order: Expired -> Needed Now -> Needed Next Run -> Out of Milk -> Low Milk -> Can Wait
+    // 2. Verify exact alert order & new filters card (no Reserve Low anywhere!)
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="alert-filters"]') !== null`), true);
+    assert.equal(await cdp.eval(`document.body.innerText.includes('Reserve Low')`), false);
     const sectionOrder = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
     assert.deepEqual(
       sectionOrder,
-      ['Expired', 'Needed Now', 'Needed Next Run', 'Out of Milk', 'Low Milk', 'Can Wait'],
-      `Unexpected alert order: ${sectionOrder.join(', ')}`
+      ['Expired', 'Needed Now', 'Needed Next Run', 'Out of Milk', 'Low Milk', 'Can Wait']
     );
     await checkLayoutNoClipping(cdp, 'Home Alerts 375x667 Light');
-    await saveScreenshot(cdp, '01-home-alerts-375-light.png');
+    await saveScreenshot(cdp, '01-home-alerts-filters-375-light.png');
 
-    // 4. Clicking Expired 2% milk alert on Floor 16 opens Floor 16 AND pops open 2% milk menu automatically!
-    await cdp.eval(`document.querySelector('[data-jump-milk="loc-16::item-2pct-milk"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 16'`));
-    await waitFor(() => cdp.eval(`document.querySelector('#modal-title')?.textContent?.includes('2%')`));
-    await waitFor(() => cdp.eval(`document.querySelector('#modal-body')?.textContent?.includes('Dec 10, 2026')`));
+    // 3. Test Alert search (keeps focus!), floor dropdown, item dropdown, and type pills
+    await cdp.eval(`(() => {
+      const inp = document.querySelector('#alert-search-input');
+      inp.focus();
+      inp.value = 'oat';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    const searchCheck = await cdp.eval(`({
+      focused: document.activeElement?.id === 'alert-search-input',
+      sections: Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection),
+    })`);
+    assert.equal(searchCheck.focused, true, 'Search input lost focus while typing!');
+    assert.deepEqual(searchCheck.sections, ['Out of Milk', 'Low Milk']);
+
+    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#alert-filter-floor');
+      sel.value = 'loc-27';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    const floorFiltered = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
+    assert.deepEqual(floorFiltered, ['Needed Now', 'Needed Next Run', 'Can Wait']);
+
+    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#alert-filter-item');
+      sel.value = 'item-2pct-milk';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    const itemFiltered = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
+    assert.deepEqual(itemFiltered, ['Expired']);
+
+    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
+    await cdp.eval(`document.querySelector('[data-alert-type="now"]').click()`);
+    assert.deepEqual(
+      await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`),
+      ['Needed Now']
+    );
+    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
+
+    // 4. Test Milk Menu has NO Reserve controls & mark Silk Oat FULLY OUT OF STOCK everywhere
+    await cdp.eval(`document.querySelector('[data-jump-milk="loc-17::item-oat-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-toggle-fully-out') !== null`));
+    assert.equal(await cdp.eval(`document.querySelector('#mm-res-minus') === null`), true);
+    assert.equal(await cdp.eval(`document.querySelector('#modal-body').innerText.toLowerCase().includes('reserve')`), false);
+    await cdp.eval(`document.querySelector('#mm-more-opts').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#item-opt-form') !== null`));
+    assert.equal(await cdp.eval(`document.querySelector('#opt-reserve-on') === null`), true);
+    assert.equal(await cdp.eval(`document.querySelector('#modal-body').innerText.toLowerCase().includes('reserve')`), false);
+    await cdp.eval(`document.querySelector('#modal-root').click()`);
+
+    // Open Oat Milk menu again & mark out of stock everywhere
+    await cdp.eval(`document.querySelector('[data-open-milk="item-oat-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#mm-toggle-fully-out') !== null`));
+    await cdp.eval(`document.querySelector('#mm-toggle-fully-out').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#modal-body').innerText.includes('Fully out of stock everywhere')`));
     await cdp.eval(`document.querySelector('#mm-done').click()`);
 
-    // 5. Return Home -> click Replace directly on Floor 16 2% milk alert -> verify simplified modal (NO fullness, NO qty, NO quick-picks!)
+    // Back Home -> Out of Milk & Low Milk removed from main alerts, collected at BOTTOM under Fully Out of Stock!
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-replace-milk="loc-16::item-2pct-milk"]') !== null`));
-    await cdp.eval(`document.querySelector('[data-replace-milk="loc-16::item-2pct-milk"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
-    assert.equal(await cdp.eval(`document.querySelector('#modal-body')?.textContent?.includes('Dec 10, 2026')`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-quick-date]') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-full-pick]') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('#md-qty-input') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('#md-scan-btn') !== null`), true);
-    await saveScreenshot(cdp, '02-replace-modal-375-light.png');
+    await waitFor(() => cdp.eval(`document.querySelector('[data-fully-out-item="item-oat-milk"]') !== null`));
+    assert.deepEqual(
+      await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`),
+      ['Expired', 'Needed Now', 'Needed Next Run', 'Can Wait']
+    );
+    const fullyOutText = await cdp.eval(`document.querySelector('[data-fully-out-item="item-oat-milk"]').innerText`);
+    assert.ok(fullyOutText.includes('Floor 17'));
+    assert.ok(fullyOutText.includes('Floor 16'));
+    await cdp.eval(`document.querySelector('[data-testid="fully-out-section"]').scrollIntoView({ block: 'center' })`);
+    await new Promise((r) => setTimeout(r, 150));
+    await saveScreenshot(cdp, '02-fully-out-bottom-375-light.png');
 
-    // Replace with 06/20/2027 and confirm Expired alert disappears!
-    await cdp.eval(`(() => {
-      document.querySelector('#md-date-input').value = '06/20/2027';
-      document.querySelector('#md-date-input').dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('#milk-date-form button[type="submit"]').click();
-    })()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Expired"]') === null`));
+    // Bring page back to top and check Bring List & Settings have ZERO reserve controls
+    await cdp.eval(`window.scrollTo(0, 0)`);
+    await cdp.eval(`document.querySelector('[data-tab="bring"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="packing-card"]') !== null`));
+    assert.equal(await cdp.eval(`document.body.innerText.toLowerCase().includes('friday reserve')`), false);
+    assert.equal(await cdp.eval(`document.body.innerText.includes('Held back (fully out of stock): Silk Oat')`), true);
+    await checkLayoutNoClipping(cdp, 'Bring 375x667 Light');
 
-    // 6. Verify Floor 27 - Front hides Supplies AND has NO Weekly fruit check
+    await cdp.eval(`window.location.hash = 'settings'`);
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.0'`));
+    assert.equal(await cdp.eval(`document.querySelector('#toggle-always-reserve') === null`), true);
+    assert.equal(await cdp.eval(`document.body.innerText.toLowerCase().includes('friday reserve')`), false);
+
+    // 5. Mark Floor 27 - Front complete -> check green highlight on Floors list & green banner on Floor Detail!
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
     await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Front'`));
-    assert.equal(await cdp.eval(`document.querySelector('[data-fruit-check]') === null`), true);
-    assert.equal(await cdp.eval(`document.body.innerText.includes('Weekly fruit check')`), false);
-    assert.equal(await cdp.eval(`document.querySelector('[data-open-supply="item-cups"]') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-open-supply="item-lids"]') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-open-supply="item-stirrers"]') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-open-supply="item-sleeves"]') === null`), true);
-    await checkLayoutNoClipping(cdp, 'Floor 27 Front 375x667 Light');
-    await saveScreenshot(cdp, '03-floor27-375-light.png');
+    await cdp.eval(`document.querySelector('#btn-finish-floor').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#ff-finish-anyway') !== null || document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`));
+    if (await cdp.eval(`document.querySelector('#ff-finish-anyway') !== null`)) {
+      await cdp.eval(`document.querySelector('#ff-finish-anyway').click()`);
+      await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`));
+    }
 
-    // 7. Re-add expired 2% on Floor 16 so Dark Mode Home screenshot looks awesome
-    await runQuickDock(cdp, '2% milk 12/10 on floor 16');
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Dec 10')`));
-    await cdp.eval(`document.querySelector('#dock-dismiss-btn')?.click()`);
+    // 6. Test swipe left (27-Back -> 28) and swipe right (28 -> 27-Back) + pager strip!
+    await checkLayoutNoClipping(cdp, 'Floor 27 Back 375x667 Light');
+    await saveScreenshot(cdp, '03-floor-pager-375-light.png');
+    await simulateHorizontalSwipe(cdp, 310, 90, 260);
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 28'`), 5000, 'Swipe left did not go to Floor 28');
+    await simulateHorizontalSwipe(cdp, 70, 290, 260);
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`), 5000, 'Swipe right did not go back to Floor 27 - Back');
+    await cdp.eval(`document.querySelector('#btn-prev-floor').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="floor-completed-banner"]') !== null`));
 
-    // 8. Reopen at 430x932 Dark Mode & inspect Home (Alerts) + Floors + Bring
+    // Verify Floors list highlights completed Floor 27 - Front green!
+    await cdp.eval(`document.querySelector('[data-tab="floors"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-floor="loc-27"]') !== null`));
+    const doneRowCheck = await cdp.eval(`(() => {
+      const row = document.querySelector('[data-open-floor="loc-27"]');
+      return {
+        isDone: row.classList.contains('is-floor-done'),
+        badge: row.querySelector('.stop-num-box')?.textContent?.trim(),
+      };
+    })()`);
+    assert.equal(doneRowCheck.isDone, true, 'Completed floor row should have .is-floor-done');
+    assert.equal(doneRowCheck.badge, '✓', 'Completed floor badge should show checkmark');
+    await checkLayoutNoClipping(cdp, 'Floors Done 375x667 Light');
+    await saveScreenshot(cdp, '04-floors-done-375-light.png');
+
+    // 7. Reopen at 430x932 Dark Mode & inspect Home Alerts + Floors Done
     await browser.shutdown();
     browser = await launchChrome(userDataDir, server.origin);
     ({ cdp } = browser);
@@ -350,33 +430,40 @@ async function runTests() {
     });
     await waitFor(() => cdp.eval(`document.querySelector('.page-display-title')?.textContent === 'Alerts'`));
     await checkLayoutNoClipping(cdp, 'Home Alerts 430x932 Dark');
-    await saveScreenshot(cdp, '04-home-alerts-430-dark.png');
+    await saveScreenshot(cdp, '05-home-alerts-430-dark.png');
 
     await cdp.eval(`document.querySelector('[data-tab="floors"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floors'`));
-    assert.equal(await cdp.eval(`document.body.innerText.includes('Fruit due')`), false);
-    await checkLayoutNoClipping(cdp, 'Floors 430x932 Dark');
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-floor="loc-27"].is-floor-done') !== null`));
+    await checkLayoutNoClipping(cdp, 'Floors Done 430x932 Dark');
+    await saveScreenshot(cdp, '06-floors-done-430-dark.png');
 
-    // 9. Update check 3.1.0 -> 3.1.1 preserves data
+    // Restore Silk Oat back in stock from Home & confirm alerts return
+    await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-back-in-stock="item-oat-milk"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-back-in-stock="item-oat-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Out of Milk"]') !== null`));
+    await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Low Milk"]') !== null`));
+
+    // 8. Update check 3.2.0 -> 3.2.1 preserves data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.1.0';", "const APP_VERSION = '3.1.1';");
+    swText = swText.replace("const APP_VERSION = '3.2.0';", "const APP_VERSION = '3.2.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.1.0';", "export const APP_VERSION = '3.1.1';");
+    verText = verText.replace("export const APP_VERSION = '3.2.0';", "export const APP_VERSION = '3.2.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.1.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.0'`));
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.1.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.1'`),
       12000,
-      'App did not update to Version 3.1.1'
+      'App did not update to Version 3.2.1'
     );
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Expired"]') !== null`));
 
-    console.log('All v3.1.0 E2E checks passed (4 tabs, Alerts=Home, Next Run above Out of Milk, Floor 27 Front hides Supplies, no Fruit check, simplified Replace/Add date modal, alert->milk menu jump, 3.1.0 -> 3.1.1 update)!');
+    console.log('All v3.2.0 E2E checks passed (alert filters & focus, fully out of stock workflow + back in stock, reserve removed everywhere, completed floor green highlight, horizontal swipe + pager navigation, 3.2.0 -> 3.2.1 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

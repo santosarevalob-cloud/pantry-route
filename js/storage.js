@@ -639,7 +639,31 @@ function upgradeFromV9ToV10(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v10.
+ * Upgrades v10 data to v11:
+ * - Removes reserve stock tracking across all floors (preserves all active counts, dates, and settings).
+ * - Adds `fullyOutOfStockItemIds` list for items marked fully out of stock everywhere.
+ */
+function upgradeFromV10ToV11(input) {
+  if (!Array.isArray(input.fullyOutOfStockItemIds)) {
+    input.fullyOutOfStockItemIds = [];
+  }
+  if (input.settings && typeof input.settings === 'object') {
+    input.settings.alwaysShowFridayReserve = false;
+  }
+  for (const loc of input.locations || []) {
+    if (loc.inventory && typeof loc.inventory === 'object') {
+      for (const entry of Object.values(loc.inventory)) {
+        if (!entry || typeof entry !== 'object') continue;
+        entry.reserveEnabled = false;
+        entry.reserveCount = null;
+      }
+    }
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v11.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -675,6 +699,9 @@ export function migrateData(raw) {
   }
   if (version < 10) {
     input = upgradeFromV9ToV10(input);
+  }
+  if (version < 11) {
+    input = upgradeFromV10ToV11(input);
   }
 
   const base = createInitialData();
@@ -1017,6 +1044,9 @@ export function migrateData(raw) {
     bringPickedUp,
     contacts,
     quickLog: Array.isArray(input.quickLog) ? input.quickLog.slice(0, 12) : [],
+    fullyOutOfStockItemIds: Array.isArray(input.fullyOutOfStockItemIds)
+      ? Array.from(new Set(input.fullyOutOfStockItemIds.filter((id) => typeof id === 'string' && id)))
+      : [],
   };
 }
 

@@ -172,6 +172,7 @@ body {
   background: var(--bg);
   min-height: 100vh;
   min-height: 100dvh;
+  overflow-x: clip;
 }
 
 button,
@@ -688,6 +689,16 @@ a {
 .stop-row.status-row-blue { box-shadow: inset 4px 0 0 var(--wait); }
 .stop-row.status-row-green { box-shadow: inset 4px 0 0 var(--green); }
 
+/* Completed floor: highlight the entire stop row clearly in green */
+.stop-row.is-floor-done {
+  background: var(--green-bg);
+  box-shadow: inset 5px 0 0 var(--green);
+}
+
+.stop-row.is-floor-done:active {
+  background: var(--green-border);
+}
+
 .stop-num-box {
   width: 36px;
   height: 36px;
@@ -704,9 +715,11 @@ a {
 }
 
 .stop-num-box.is-done {
-  background: var(--green-bg);
-  border-color: var(--green-border);
-  color: var(--green-text);
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--accent-text);
+  font-size: 1rem;
+  font-weight: 800;
 }
 
 .stop-row-body {
@@ -1745,7 +1758,7 @@ a {
   color: var(--accent-text);
 }
 
-/* Counters & Reserve */
+/* Counters */
 .stock-sub-label {
   font-size: 0.76rem;
   font-weight: 700;
@@ -1793,16 +1806,6 @@ a {
 .count-input:focus {
   outline: none;
   border-color: var(--accent);
-}
-
-.reserve-box {
-  background: var(--surface-tint);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 /* Forms & Switches */
@@ -1969,6 +1972,336 @@ a {
   border-radius: 999px;
   font-size: 0.82rem;
   font-weight: 700;
+}
+
+/* Alert Filters (Home / Alerts) */
+.alert-filters-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.alert-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.alert-search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-muted);
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.alert-search-icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.alert-search-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 38px 9px 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-tint);
+  color: var(--text);
+  font-size: 16px;
+}
+
+.alert-search-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  background: var(--surface);
+}
+
+.alert-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.alert-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: none;
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-size: 1.1rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.alert-search-clear[hidden] {
+  display: none;
+}
+
+.alert-filter-selects {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.alert-filter-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-tint);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.alert-filter-pills {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.alert-filter-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.alert-filter-pill {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-tint);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.alert-filter-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.alert-filter-pill.is-active.tone-expired { background: var(--expired); border-color: var(--expired); color: #ffffff; }
+.alert-filter-pill.is-active.tone-now { background: var(--now); border-color: var(--now); color: #ffffff; }
+.alert-filter-pill.is-active.tone-next { background: var(--next); border-color: var(--next); color: #ffffff; }
+.alert-filter-pill.is-active.tone-plum { background: var(--plum); border-color: var(--plum); color: #ffffff; }
+.alert-filter-pill.is-active.tone-low { background: var(--low); border-color: var(--low); color: #ffffff; }
+.alert-filter-pill.is-active.tone-wait { background: var(--wait); border-color: var(--wait); color: #ffffff; }
+
+.alert-filter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.alert-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.84rem;
+  font-weight: 700;
+  padding: 4px 2px;
+}
+
+/* Fully Out of Stock section (bottom of Alerts / Home) */
+.fully-out-section {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.fully-out-card {
+  background: var(--surface);
+  border: 1px solid var(--plum-border);
+  border-left: 4px solid var(--plum);
+  border-radius: var(--radius);
+  padding: 13px 14px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fully-out-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fully-out-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fully-out-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fully-out-floor-chip {
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--plum-border);
+  background: var(--plum-bg);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fully-out-floor-chip.tone-out { border-color: var(--plum-border); background: var(--plum-bg); }
+.fully-out-floor-chip.tone-low { border-color: var(--low-border); background: var(--low-bg); }
+.fully-out-floor-chip.tone-now { border-color: var(--now-border); background: var(--now-bg); }
+.fully-out-floor-chip.tone-next { border-color: var(--next-border); background: var(--next-bg); }
+.fully-out-floor-chip.tone-wait { border-color: var(--wait-border); background: var(--wait-bg); }
+
+.fully-out-floor-reason {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+/* Fully Out Item Picker Modal List */
+.pick-item-row {
+  width: 100%;
+  min-height: 50px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font-size: 0.94rem;
+  font-weight: 600;
+}
+
+.pick-item-row.is-out-all {
+  background: var(--plum-bg);
+  border-color: var(--plum-border);
+}
+
+/* Completed Floor Banner & Swipe Pager on Floor Detail */
+.floor-completed-banner {
+  background: var(--green-bg);
+  border: 1px solid var(--green-border);
+  color: var(--green-text);
+  border-radius: 14px;
+  padding: 9px 14px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.floor-pager-bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 4px;
+  box-shadow: var(--shadow-sm);
+}
+
+.floor-pager-btn {
+  min-width: 0;
+  min-height: 38px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.floor-pager-btn:first-child { text-align: left; }
+.floor-pager-btn:last-child { text-align: right; }
+.floor-pager-btn:active:not(:disabled) { background: var(--surface-alt); }
+.floor-pager-btn:disabled { opacity: 0.35; }
+
+.floor-pager-center {
+  font-size: 0.74rem;
+  font-weight: 650;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+@keyframes floorSlideFromRight {
+  from {
+    opacity: 0.45;
+    transform: translateX(36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes floorSlideFromLeft {
+  from {
+    opacity: 0.45;
+    transform: translateX(-36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.floor-slide-left {
+  animation: floorSlideFromRight 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.floor-slide-right {
+  animation: floorSlideFromLeft 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Fully out status pill in Supply/Milk Menus */
+.priority-choice-btn.tone-plum {
+  background: var(--plum-bg);
+  border-color: var(--plum-border);
+  color: var(--plum);
 }
 
 /* Hidden inputs keep 16px so iOS never triggers zoom */

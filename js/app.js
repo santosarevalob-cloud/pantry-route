@@ -41,6 +41,7 @@ let swRegistration = null;
 let quickDockFeedback = null; // { ok, text, logId?, locationId? }
 let quickDockDraft = '';
 let pendingOpenMilkItemId = null;
+let pendingSlideDir = null;
 
 function setActiveRun(runId) {
   if (runId !== 'morning' && runId !== 'finishing') return;
@@ -59,6 +60,7 @@ function navigate(route, options = {}) {
     quickDockFeedback = null;
   }
   pendingOpenMilkItemId = options.openMilkItemId || null;
+  pendingSlideDir = options.slideDir === 'left' || options.slideDir === 'right' ? options.slideDir : null;
   currentRoute = route;
   if (window.location.hash !== `#${route}`) {
     window.location.hash = route;
@@ -391,8 +393,24 @@ function renderApp() {
 
   renderHeader(screen);
   const mainEl = document.getElementById('app-main');
+  const slideDir = pendingSlideDir;
+  pendingSlideDir = null;
+  mainEl.classList.remove('floor-slide-left', 'floor-slide-right');
+  mainEl.style.transform = '';
+  mainEl.style.transition = '';
   mainEl.innerHTML = screen.html;
   screen.bind(mainEl);
+  if (slideDir && currentRoute.startsWith('floor:')) {
+    // Force reflow so rapid consecutive swipes replay the slide transition cleanly
+    void mainEl.offsetWidth;
+    const cls = slideDir === 'left' ? 'floor-slide-left' : 'floor-slide-right';
+    mainEl.classList.add(cls);
+    mainEl.addEventListener(
+      'animationend',
+      () => mainEl.classList.remove(cls),
+      { once: true }
+    );
+  }
   renderQuickLogDock();
   renderBottomNav(now);
 }
