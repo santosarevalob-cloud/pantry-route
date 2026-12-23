@@ -789,7 +789,58 @@ function upgradeFromV11ToV12(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v12.
+ * Upgrades v12 data to v13:
+ * - Adds Flavia Cocoa Bliss to items, machine types, and Flavia machines (keeps off non-Flavia floors).
+ * - Adds `actionHistory` list (last 40 changes) for Settings > Recent Changes (Undo).
+ */
+function upgradeFromV12ToV13(input) {
+  const seedItems = createSeedItems();
+  const cocoa = seedItems.find((it) => it.id === 'item-flavia-cocoa-bliss');
+  if (!Array.isArray(input.items)) input.items = [];
+  if (cocoa && !input.items.some((it) => it.id === cocoa.id)) {
+    const ebIdx = input.items.findIndex((it) => it.id === 'item-flavia-bright-english-breakfast');
+    if (ebIdx >= 0) input.items.splice(ebIdx + 1, 0, { ...cocoa });
+    else input.items.push({ ...cocoa });
+  }
+  if (Array.isArray(input.machineTypes)) {
+    for (const mt of input.machineTypes) {
+      if (mt?.id === 'mt-flavia') {
+        if (!Array.isArray(mt.defaultItemIds)) mt.defaultItemIds = [];
+        if (!mt.defaultItemIds.includes('item-flavia-cocoa-bliss')) {
+          mt.defaultItemIds.push('item-flavia-cocoa-bliss');
+        }
+      }
+    }
+  }
+  for (const loc of input.locations || []) {
+    if (Array.isArray(loc.machines)) {
+      for (const m of loc.machines) {
+        if (m?.typeId === 'mt-flavia') {
+          if (!Array.isArray(m.usedItemIds)) m.usedItemIds = [];
+          if (!m.usedItemIds.includes('item-flavia-cocoa-bliss')) {
+            m.usedItemIds.push('item-flavia-cocoa-bliss');
+          }
+        }
+      }
+    }
+    if (loc.id === 'loc-27' || loc.id === 'loc-27-back') {
+      if (!Array.isArray(loc.disabledItemIds)) loc.disabledItemIds = [];
+      if (!loc.disabledItemIds.includes('item-flavia-cocoa-bliss')) {
+        loc.disabledItemIds.push('item-flavia-cocoa-bliss');
+      }
+      if (Array.isArray(loc.enabledItemIds)) {
+        loc.enabledItemIds = loc.enabledItemIds.filter((id) => id !== 'item-flavia-cocoa-bliss');
+      }
+    }
+  }
+  if (!Array.isArray(input.actionHistory)) {
+    input.actionHistory = [];
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v13.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -831,6 +882,9 @@ export function migrateData(raw) {
   }
   if (version < 12) {
     input = upgradeFromV11ToV12(input);
+  }
+  if (version < 13) {
+    input = upgradeFromV12ToV13(input);
   }
 
   const base = createInitialData();
@@ -1181,6 +1235,11 @@ export function migrateData(raw) {
     bringPickedUp,
     contacts,
     quickLog: Array.isArray(input.quickLog) ? input.quickLog.slice(0, 12) : [],
+    actionHistory: Array.isArray(input.actionHistory)
+      ? input.actionHistory
+          .filter((h) => h && typeof h.id === 'string' && typeof h.label === 'string' && h.undoSnapshot)
+          .slice(0, 40)
+      : [],
     fullyOutOfStockItemIds: Array.isArray(input.fullyOutOfStockItemIds)
       ? Array.from(new Set(input.fullyOutOfStockItemIds.filter((id) => typeof id === 'string' && id)))
       : [],

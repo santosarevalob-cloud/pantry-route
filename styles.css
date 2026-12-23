@@ -1730,13 +1730,39 @@ a {
   font-weight: 750;
 }
 
-.alert-card-row {
-  transition: transform 140ms ease, opacity 140ms ease;
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.alert-card-row.is-holding {
-  transform: scale(0.975);
-  opacity: 0.88;
+.history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+}
+
+.history-row.is-undone {
+  opacity: 0.62;
+}
+
+.history-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.history-row-label {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .snack-photo-img,

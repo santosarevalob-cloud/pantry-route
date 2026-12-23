@@ -45,6 +45,7 @@ import {
   markAllRemindersDone,
   markBringLineDelivered,
   markLocationChecked,
+  recordActionHistory,
   replaceMilkExpiration,
   setFloorReminderPriority,
   setFloorRunStatus,
@@ -452,6 +453,12 @@ function openAddMilkDateModal({
             showToast('Please enter a valid expiration date');
             return;
           }
+          recordActionHistory(
+            state,
+            `${floor.name} — Replaced ${item.name} (${formatLocalDate(dateVal)})`,
+            res.undoSnapshot,
+            new Date()
+          );
           touchFloorInProgress(state, floor.id, activeRun, new Date());
           await commit();
           close();
@@ -482,6 +489,12 @@ function openAddMilkDateModal({
           showToast('Please enter a valid expiration date');
           return;
         }
+        recordActionHistory(
+          state,
+          `${floor.name} — Added ${item.name} date (${formatLocalDate(dateVal)})`,
+          { kind: 'exp_add', locationId: floor.id, expirationId: added.id },
+          new Date()
+        );
         touchFloorInProgress(state, floor.id, activeRun, new Date());
         await commit();
         close();
@@ -755,6 +768,19 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
             .map((e) => ({ ...e }));
 
           setLocationItemCount(state, floor.id, item.id, 0, new Date());
+          recordActionHistory(
+            state,
+            `${floor.name} — Marked ${item.name} OUT (0)`,
+            {
+              kind: 'inventory',
+              locationId: floor.id,
+              itemId: item.id,
+              prevSlot,
+              prevLastCheckedAt,
+              removedExpirations: removedExps,
+            },
+            new Date()
+          );
           touchFloorInProgress(state, floor.id, activeRun, new Date());
           await commit();
           rerender();
@@ -783,7 +809,15 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           });
         });
         modalRoot.querySelector('#mm-full').addEventListener('click', async () => {
+          const prevSlot = { ...getLocationItemEntry(floor, item) };
+          const prevLastCheckedAt = floor.lastCheckedAt;
           fillItemToTarget(state, floor.id, item.id, new Date());
+          recordActionHistory(
+            state,
+            `${floor.name} — Set ${item.name} Full`,
+            { kind: 'inventory', locationId: floor.id, itemId: item.id, prevSlot, prevLastCheckedAt },
+            new Date()
+          );
           await refreshAll('Set to full');
         });
 
@@ -891,7 +925,16 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
               confirmLabel: 'Delete Date',
             });
             if (!ok) return;
+            const deletedCopy = exp ? { ...exp } : null;
             deleteLocationExpiration(state, floor.id, expId);
+            if (deletedCopy) {
+              recordActionHistory(
+                state,
+                `${floor.name} — Deleted ${item.name} date (${formatLocalDate(deletedCopy.date)})`,
+                { kind: 'exp_delete', locationId: floor.id, expiration: deletedCopy },
+                new Date()
+              );
+            }
             touchFloorInProgress(state, floor.id, activeRun, new Date());
             await commit();
             rerender();
@@ -980,7 +1023,15 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
         btn.addEventListener('click', async () => {
           const prio = btn.dataset.supPrio;
           const nowClick = new Date();
+          const prevSlot = { ...getLocationItemEntry(floor, item) };
+          const prevLastCheckedAt = floor.lastCheckedAt;
           setSupplyPriority(state, floor.id, item.id, prio, nowClick);
+          recordActionHistory(
+            state,
+            `${floor.name} — ${item.name}: ${getUrgencyMeta(prio).label}`,
+            { kind: 'inventory', locationId: floor.id, itemId: item.id, prevSlot, prevLastCheckedAt },
+            nowClick
+          );
           touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           close();
@@ -993,6 +1044,12 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
         const nextOut = !isItemFullyOutOfStock(state, item.id);
         const { changed, undoSnapshot } = setItemFullyOutOfStock(state, item.id, nextOut);
         if (!changed) return;
+        recordActionHistory(
+          state,
+          nextOut ? `${item.name} marked fully out of stock` : `${item.name} back in stock`,
+          undoSnapshot,
+          new Date()
+        );
         await commit();
         close();
         rerender();
@@ -1184,6 +1241,19 @@ function openSnackMenuModal({ state, floor, item, activeRun, commit, rerender })
             bindBody();
 
             if (val === 0 && removedExps.length) {
+              recordActionHistory(
+                state,
+                `${floor.name} — ${item.name}: Out`,
+                {
+                  kind: 'inventory',
+                  locationId: floor.id,
+                  itemId: item.id,
+                  prevSlot,
+                  prevLastCheckedAt,
+                  removedExpirations: removedExps,
+                },
+                new Date()
+              );
               showToastWithAction(
                 `Marked Out — cleared ${removedExps.length} old ${removedExps.length === 1 ? 'date' : 'dates'}`,
                 'Undo',
@@ -1206,6 +1276,19 @@ function openSnackMenuModal({ state, floor, item, activeRun, commit, rerender })
                 }
               );
             } else {
+              recordActionHistory(
+                state,
+                `${floor.name} — ${item.name}: ${formatAmount(val, 'rough')}`,
+                {
+                  kind: 'inventory',
+                  locationId: floor.id,
+                  itemId: item.id,
+                  prevSlot,
+                  prevLastCheckedAt,
+                  removedExpirations: removedExps,
+                },
+                new Date()
+              );
               showToast(`${item.name}: ${formatAmount(val, 'rough')}`);
             }
           });
@@ -1270,7 +1353,16 @@ function openSnackMenuModal({ state, floor, item, activeRun, commit, rerender })
               confirmLabel: 'Delete Date',
             });
             if (!ok) return;
+            const deletedCopy = exp ? { ...exp } : null;
             deleteLocationExpiration(state, floor.id, expId);
+            if (deletedCopy) {
+              recordActionHistory(
+                state,
+                `${floor.name} — Deleted ${item.name} date (${formatLocalDate(deletedCopy.date)})`,
+                { kind: 'exp_delete', locationId: floor.id, expiration: deletedCopy },
+                new Date()
+              );
+            }
             touchFloorInProgress(state, floor.id, activeRun, new Date());
             await commit();
             rerender();
@@ -1408,12 +1500,41 @@ function openAlertPriorityModal({ state, target, commit, rerender }) {
         btn.addEventListener('click', async () => {
           const prio = btn.dataset.alertPrio;
           const nowClick = new Date();
+          let undoSnapshot = null;
           if (target.kind === 'supply') {
+            const item = state.items.find((i) => i.id === target.itemId);
+            if (item) {
+              undoSnapshot = {
+                kind: 'inventory',
+                locationId: loc.id,
+                itemId: item.id,
+                prevSlot: { ...getLocationItemEntry(loc, item) },
+                prevLastCheckedAt: loc.lastCheckedAt,
+              };
+            }
             setSupplyPriority(state, target.locationId, target.itemId, prio, nowClick);
           } else if (target.kind === 'reminder') {
             setFloorReminderPriority(state, target.locationId, target.reminderId, prio, nowClick);
           } else if (target.kind === 'milk') {
+            const item = state.items.find((i) => i.id === target.itemId);
+            if (item) {
+              undoSnapshot = {
+                kind: 'inventory',
+                locationId: loc.id,
+                itemId: item.id,
+                prevSlot: { ...getLocationItemEntry(loc, item) },
+                prevLastCheckedAt: loc.lastCheckedAt,
+              };
+            }
             setMilkAlertPriority(state, target.locationId, target.itemId, prio, nowClick);
+          }
+          if (undoSnapshot) {
+            recordActionHistory(
+              state,
+              `${loc.name} — ${target.title}: ${getUrgencyMeta(prio).label}`,
+              undoSnapshot,
+              nowClick
+            );
           }
           await commit();
           close();
@@ -1423,8 +1544,21 @@ function openAlertPriorityModal({ state, target, commit, rerender }) {
       });
 
       modalRoot.querySelector('#alert-skip-1d')?.addEventListener('click', async () => {
+        const item = state.items.find((i) => i.id === target.itemId);
+        const undoSnapshot = item
+          ? {
+              kind: 'inventory',
+              locationId: loc.id,
+              itemId: item.id,
+              prevSlot: { ...getLocationItemEntry(loc, item) },
+              prevLastCheckedAt: loc.lastCheckedAt,
+            }
+          : null;
         setMilkAlertPriority(state, target.locationId, target.itemId, null, new Date());
         snoozeLowAlertUntilNextDay(state, target.locationId, target.itemId, new Date());
+        if (undoSnapshot) {
+          recordActionHistory(state, `${loc.name} — Skipped ${target.title} until tomorrow`, undoSnapshot, new Date());
+        }
         await commit();
         close();
         showToast('Skipped alert until tomorrow');
@@ -1433,12 +1567,44 @@ function openAlertPriorityModal({ state, target, commit, rerender }) {
 
       modalRoot.querySelector('#alert-mark-resolved').addEventListener('click', async () => {
         const nowClick = new Date();
+        let undoSnapshot = null;
         if (target.kind === 'supply') {
+          const item = state.items.find((i) => i.id === target.itemId);
+          if (item) {
+            undoSnapshot = {
+              kind: 'inventory',
+              locationId: loc.id,
+              itemId: item.id,
+              prevSlot: { ...getLocationItemEntry(loc, item) },
+              prevLastCheckedAt: loc.lastCheckedAt,
+            };
+          }
           setSupplyPriority(state, target.locationId, target.itemId, 'ok', nowClick);
         } else if (target.kind === 'reminder') {
+          const rem = (loc.reminders || []).find((r) => r.id === target.reminderId);
+          if (rem) {
+            undoSnapshot = {
+              kind: 'multi_reminders',
+              locationId: loc.id,
+              prevStates: [{ id: rem.id, done: Boolean(rem.done), doneAt: rem.doneAt || null }],
+            };
+          }
           toggleFloorReminderDone(state, target.locationId, target.reminderId, nowClick);
         } else if (target.kind === 'milk') {
+          const item = state.items.find((i) => i.id === target.itemId);
+          if (item) {
+            undoSnapshot = {
+              kind: 'inventory',
+              locationId: loc.id,
+              itemId: item.id,
+              prevSlot: { ...getLocationItemEntry(loc, item) },
+              prevLastCheckedAt: loc.lastCheckedAt,
+            };
+          }
           fillItemToTarget(state, target.locationId, target.itemId, nowClick);
+        }
+        if (undoSnapshot) {
+          recordActionHistory(state, `${loc.name} — Resolved ${target.title}`, undoSnapshot, nowClick);
         }
         await commit();
         close();
@@ -1452,6 +1618,7 @@ function openAlertPriorityModal({ state, target, commit, rerender }) {
           close();
           return;
         }
+        recordActionHistory(state, `${target.title} marked fully out of stock`, undoSnapshot, new Date());
         await commit();
         close();
         rerender();
@@ -2577,6 +2744,12 @@ export function renderFloorDetailScreen({
             { itemIds }
           );
           if (!updatedIds.length) return;
+          recordActionHistory(
+            state,
+            `${floor.name} — Check all (${updatedIds.length} in ${label})`,
+            undoSnapshot,
+            nowClick
+          );
           touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           rerender();
@@ -2599,6 +2772,12 @@ export function renderFloorDetailScreen({
         const scrollY = window.scrollY;
         const { updatedIds, undoSnapshot } = markAllRemindersDone(state, floor.id, new Date());
         if (!updatedIds.length) return;
+        recordActionHistory(
+          state,
+          `${floor.name} — Marked ${updatedIds.length} reminders done`,
+          undoSnapshot,
+          new Date()
+        );
         await commit();
         rerender();
         window.scrollTo(0, scrollY);
@@ -2649,7 +2828,18 @@ export function renderFloorDetailScreen({
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
           const nowClick = new Date();
+          const item = itemMap.get(btn.dataset.toggleSupply);
+          const prevSlot = item ? { ...getLocationItemEntry(floor, item) } : null;
+          const prevLastCheckedAt = floor.lastCheckedAt;
           toggleSupplyChecked(state, floor.id, btn.dataset.toggleSupply, nowClick);
+          if (item && prevSlot) {
+            recordActionHistory(
+              state,
+              `${floor.name} — Toggled ${item.name}`,
+              { kind: 'inventory', locationId: floor.id, itemId: item.id, prevSlot, prevLastCheckedAt },
+              nowClick
+            );
+          }
           touchFloorInProgress(state, floor.id, activeRun, nowClick);
           await commit();
           rerender();
@@ -2705,7 +2895,14 @@ export function renderFloorDetailScreen({
             confirmLabel: 'Delete',
           });
           if (!ok) return;
+          const remCopy = { ...rem };
           deleteFloorReminder(state, floor.id, rem.id);
+          recordActionHistory(
+            state,
+            `${floor.name} — Deleted reminder "${remCopy.text}"`,
+            { kind: 'reminder_restore', locationId: floor.id, reminder: remCopy },
+            new Date()
+          );
           await commit();
           showToast('Reminder deleted');
           rerender();
@@ -3053,16 +3250,11 @@ export function renderAlertsScreen({
               const jumpAttr = row.milkItemId
                 ? `data-jump-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.milkItemId)}"`
                 : `data-jump-floor="${escapeHtml(row.locationId)}"`;
-              const fulfillAttr = row.fulfillTargetId
-                ? `data-hold-fulfill="${escapeHtml(row.fulfillTargetId)}"`
-                : row.replaceMilkId
-                ? `data-hold-replace="${escapeHtml(row.locationId)}::${escapeHtml(row.replaceMilkId)}"`
-                : '';
               const hasActions = Boolean(
                 row.fulfillTargetId || row.replaceMilkId || row.priorityTargetId || row.photoTargetId
               );
               return `
-                <div class="alert-card-row" ${fulfillAttr}>
+                <div class="alert-card-row">
                   <button type="button" class="list-row-btn ${variantClass} ${stripeClass}" style="flex:1;min-width:0" ${jumpAttr}>
                     <div class="list-row-main">
                       <div class="list-row-title">${escapeHtml(row.title)}</div>
@@ -3534,6 +3726,10 @@ export function renderAlertsScreen({
             toastMsg = `${item.name} marked Full on ${loc.name}`;
           }
 
+          if (undoSnapshot) {
+            recordActionHistory(state, toastMsg, undoSnapshot, nowClick);
+          }
+
           await commit();
           rerender();
           showToastWithAction(toastMsg, 'Undo', async () => {
@@ -3549,87 +3745,6 @@ export function renderAlertsScreen({
           btn.addEventListener('click', () => {
             const target = priorityTargets.get(btn.dataset.fulfillAlert);
             fulfillTarget(target);
-          });
-        });
-
-        // Press-and-hold (450ms) on any alert row fulfills it immediately (or opens Replace for expired/soon)
-        resultsEl.querySelectorAll('.alert-card-row[data-hold-fulfill], .alert-card-row[data-hold-replace]').forEach((rowEl) => {
-          let holdTimer = null;
-          let firedHold = false;
-          let startX = 0;
-          let startY = 0;
-
-          const cancelHold = () => {
-            if (holdTimer) {
-              clearTimeout(holdTimer);
-              holdTimer = null;
-            }
-            rowEl.classList.remove('is-holding');
-          };
-
-          const startHold = (e) => {
-            if (e.target.closest('.alert-row-actions')) return;
-            const pt = e.touches ? e.touches[0] : e;
-            startX = pt.clientX || 0;
-            startY = pt.clientY || 0;
-            firedHold = false;
-            rowEl.classList.add('is-holding');
-            holdTimer = setTimeout(() => {
-              holdTimer = null;
-              firedHold = true;
-              rowEl.classList.remove('is-holding');
-              if (navigator.vibrate) navigator.vibrate(15);
-              if (rowEl.dataset.holdFulfill) {
-                fulfillTarget(priorityTargets.get(rowEl.dataset.holdFulfill));
-              } else if (rowEl.dataset.holdReplace) {
-                const [locId, itemId] = rowEl.dataset.holdReplace.split('::');
-                const floor = state.locations.find((l) => l.id === locId);
-                const item = state.items.find((i) => i.id === itemId);
-                if (floor && item) {
-                  openAddMilkDateModal({
-                    state,
-                    floor,
-                    item,
-                    now: new Date(),
-                    activeRun,
-                    replaceMode: true,
-                    commit,
-                    rerender,
-                  });
-                }
-              }
-            }, 450);
-          };
-
-          const checkMove = (e) => {
-            if (!holdTimer) return;
-            const pt = e.touches ? e.touches[0] : e;
-            if (Math.abs((pt.clientX || 0) - startX) > 10 || Math.abs((pt.clientY || 0) - startY) > 10) {
-              cancelHold();
-            }
-          };
-
-          rowEl.addEventListener('touchstart', startHold, { passive: true });
-          rowEl.addEventListener('touchmove', checkMove, { passive: true });
-          rowEl.addEventListener('touchend', cancelHold, { passive: true });
-          rowEl.addEventListener('touchcancel', cancelHold, { passive: true });
-          rowEl.addEventListener('mousedown', startHold);
-          rowEl.addEventListener('mousemove', checkMove);
-          rowEl.addEventListener('mouseup', cancelHold);
-          rowEl.addEventListener('mouseleave', cancelHold);
-          rowEl.addEventListener(
-            'click',
-            (e) => {
-              if (firedHold) {
-                e.preventDefault();
-                e.stopPropagation();
-                firedHold = false;
-              }
-            },
-            true
-          );
-          rowEl.addEventListener('contextmenu', (e) => {
-            if (rowEl.classList.contains('is-holding') || firedHold) e.preventDefault();
           });
         });
 
@@ -3663,6 +3778,12 @@ export function renderAlertsScreen({
             const item = state.items.find((it) => it.id === itemId);
             const { changed, undoSnapshot } = setItemFullyOutOfStock(state, itemId, false);
             if (!changed) return;
+            recordActionHistory(
+              state,
+              `${item ? item.name : 'Item'} back in stock`,
+              undoSnapshot,
+              new Date()
+            );
             await commit();
             rerender();
             showToastWithAction(
@@ -3886,6 +4007,12 @@ export function renderBringScreen({ state, now, navigate, commit, rerender }) {
             new Date()
           );
           if (!snap) return;
+          recordActionHistory(
+            state,
+            remFlag === '1' ? 'Bring list — Reminder done' : 'Bring list — Marked placed on floor',
+            snap,
+            new Date()
+          );
           await commit();
           rerender();
           window.scrollTo(0, scrollY);

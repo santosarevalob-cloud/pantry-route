@@ -102,6 +102,7 @@ const POD_PHOTO_MAP = {
   'item-flavia-bright-chai-spice': 'flavia-bright-chai-spice',
   'item-flavia-bright-lemon': 'flavia-bright-lemon',
   'item-flavia-bright-english-breakfast': 'flavia-bright-english-breakfast',
+  'item-flavia-cocoa-bliss': 'flavia-cocoa-bliss',
   // Nespresso Professional (12)
   'item-nesp-forte': 'nespresso-forte',
   'item-nesp-brazil': 'nespresso-brazil',
@@ -130,6 +131,9 @@ export function getPodPhotoKey(item) {
   if (name.includes('chai')) return 'flavia-bright-chai-spice';
   if (name.includes('lemon')) return 'flavia-bright-lemon';
   if (name.includes('english breakfast')) return 'flavia-bright-english-breakfast';
+  if (name.includes('cocoa bliss') || name.includes('coca bliss') || name.includes('hot cocoa') || name.includes('hot chocolate')) {
+    return 'flavia-cocoa-bliss';
+  }
   if (name.includes('ristretto intenso') || name.includes('ristreto intenso')) return 'nespresso-ristretto-intenso';
   if (name.includes('ristretto') || name.includes('ristreto')) return 'nespresso-ristretto';
   if (name.includes('forte')) return 'nespresso-forte';

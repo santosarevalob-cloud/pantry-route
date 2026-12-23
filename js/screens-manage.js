@@ -2,9 +2,11 @@ import { APP_VERSION, DATA_VERSION } from './version.js';
 import { formatLocalDateTime, getBackupReminderStatus } from './dates.js';
 import {
   buildCategoryMap,
+  clearActionHistory,
   formatLocationTitle,
   generateId,
   isItemEnabledOnLocation,
+  undoHistoryEntry,
 } from './logic.js';
 import {
   BRING_TIMINGS,
@@ -243,6 +245,37 @@ export function renderSettingsScreen({
     : '';
 
   const backupStatus = getBackupReminderStatus(state.lastBackupAt, state.createdAt, now, 7);
+  const historyList = Array.isArray(state.actionHistory) ? state.actionHistory : [];
+  const activeHistoryCount = historyList.filter((h) => !h.undone).length;
+  const renderHistoryRowHtml = (h) => `
+    <div class="history-row${h.undone ? ' is-undone' : ''}" data-history-id="${escapeHtml(h.id)}">
+      <div class="history-row-main">
+        <div class="history-row-label">${escapeHtml(h.label)}</div>
+        <div class="small muted">${escapeHtml(formatLocalDateTime(h.createdAt, now))}</div>
+      </div>
+      ${
+        h.undone
+          ? `<span class="pill pill-gray">Undone</span>`
+          : `<button type="button" class="btn btn-secondary btn-compact" data-undo-history="${escapeHtml(h.id)}">Undo</button>`
+      }
+    </div>
+  `;
+  const historyPreviewHtml = historyList.length
+    ? `
+      <div class="history-list">
+        ${historyList.slice(0, 5).map(renderHistoryRowHtml).join('')}
+      </div>
+      <div class="btn-row">
+        ${
+          historyList.length > 5
+            ? `<button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="btn-view-all-history">View all (${historyList.length})</button>`
+            : ''
+        }
+        <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="btn-clear-history">Clear History</button>
+      </div>
+    `
+    : `<div class="small muted">No recent changes recorded yet. From now on, every alert, count, pod, snack, date, and Quick Log change you make will appear here so you can undo it anytime.</div>`;
+
   const backupAlertHtml = backupStatus.overdue
     ? `
       <div class="banner banner-orange" data-testid="backup-reminder">
@@ -283,6 +316,14 @@ export function renderSettingsScreen({
         </button>
       </section>
 
+      <section class="card card-stack" data-testid="recent-changes-card">
+        <div class="section-header-row" style="padding:0">
+          <h3 class="section-heading" style="margin:0">Recent Changes (Undo)</h3>
+          ${activeHistoryCount > 0 ? `<span class="small muted">${activeHistoryCount} undoable</span>` : ''}
+        </div>
+        ${historyPreviewHtml}
+      </section>
+
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Alerts</h3>
 
@@ -320,6 +361,71 @@ export function renderSettingsScreen({
       root.querySelector('#btn-go-items').addEventListener('click', () => navigate('settings-items'));
       root.querySelector('#btn-backup-banner')?.addEventListener('click', () => {
         root.querySelector('#btn-backup-now')?.click();
+      });
+
+      const handleUndoHistory = async (histId) => {
+        const res = undoHistoryEntry(state, histId);
+        if (!res.ok) {
+          showToast('Could not undo that change');
+          return false;
+        }
+        await commit();
+        showToast(`Undone: ${res.entry.label}`);
+        return true;
+      };
+
+      root.querySelectorAll('[data-undo-history]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (await handleUndoHistory(btn.dataset.undoHistory)) {
+            rerender();
+          }
+        });
+      });
+
+      root.querySelector('#btn-view-all-history')?.addEventListener('click', () => {
+        const renderAll = () => {
+          const all = Array.isArray(state.actionHistory) ? state.actionHistory : [];
+          return all.length
+            ? `<div class="history-list">${all.map(renderHistoryRowHtml).join('')}</div>`
+            : `<div class="small muted">No recent changes left.</div>`;
+        };
+        openModal({
+          title: 'Recent Changes (Undo)',
+          bodyHtml: `
+            <div class="card-stack">
+              <div id="all-history-body">${renderAll()}</div>
+              <button type="button" class="btn btn-primary btn-block" id="hist-modal-done">Done</button>
+            </div>
+          `,
+          onMount(modalRoot, close) {
+            const bindRows = () => {
+              modalRoot.querySelectorAll('[data-undo-history]').forEach((btn) => {
+                btn.addEventListener('click', async () => {
+                  if (await handleUndoHistory(btn.dataset.undoHistory)) {
+                    rerender();
+                    modalRoot.querySelector('#all-history-body').innerHTML = renderAll();
+                    bindRows();
+                  }
+                });
+              });
+            };
+            bindRows();
+            modalRoot.querySelector('#hist-modal-done').addEventListener('click', close);
+          },
+        });
+      });
+
+      root.querySelector('#btn-clear-history')?.addEventListener('click', async () => {
+        const ok = await confirmAction({
+          title: 'Clear change history?',
+          message: 'This only clears the Undo list. Your floors, counts, and dates stay untouched.',
+          confirmLabel: 'Clear History',
+        });
+        if (!ok) return;
+        clearActionHistory(state);
+        await commit();
+        showToast('History cleared');
+        rerender();
       });
 
       const setExpDays = async (nextVal) => {

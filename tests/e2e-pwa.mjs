@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v330'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v340'
 );
 
 const MIME_TYPES = {
@@ -281,32 +281,42 @@ async function runTests() {
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('OUT')`));
     await cdp.eval(`document.querySelector('#dock-dismiss-btn')?.click()`);
 
-    // 2. Verify Home Alerts shows 1-tap green "✓ Filled" button directly on supply rows (no digging into Priority!)
+    // 2. Verify NO press-and-hold attributes exist & direct "✓ Filled" button works
+    assert.equal(await cdp.eval(`document.querySelectorAll('[data-hold-fulfill],[data-hold-replace]').length`), 0);
     assert.equal(await cdp.eval(`document.querySelectorAll('[data-fulfill-alert]').length >= 2`), true);
     await checkLayoutNoClipping(cdp, 'Home Alerts Fulfill 375x667 Light');
-    await saveScreenshot(cdp, '01-home-alerts-fulfill-375-light.png');
+    await saveScreenshot(cdp, '01-home-alerts-375-light.png');
 
-    // Click direct "✓ Filled" on Cups (Floor 17) -> disappears + Undo restores it!
-    await cdp.eval(`(() => {
-      const row = Array.from(document.querySelectorAll('.alert-card-row')).find(r => r.innerText.includes('Floor 17 — Cups'));
-      row.querySelector('[data-fulfill-alert]').click();
-    })()`);
-    await waitFor(() => cdp.eval(`!document.body.innerText.includes('Floor 17 — Cups')`));
-    await cdp.eval(`document.querySelector('#toast-action-btn').click()`);
-    await waitFor(() => cdp.eval(`document.body.innerText.includes('Floor 17 — Cups')`));
-
-    // Press-and-hold (500ms) on White Sugar alert row fulfills it directly too!
+    // Holding White Sugar row for 550ms MUST NOT remove it anymore!
     await cdp.eval(`(() => {
       const row = Array.from(document.querySelectorAll('.alert-card-row')).find(r => r.innerText.includes('Floor 27 - Front — White Sugar'));
       const target = row.querySelector('.list-row-btn');
       target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 100, clientY: 200 }));
     })()`);
     await new Promise((r) => setTimeout(r, 560));
-    await waitFor(() => cdp.eval(`!document.body.innerText.includes('Floor 27 - Front — White Sugar')`), 4000, 'Hold-to-fulfill did not resolve White Sugar');
-    await cdp.eval(`document.querySelector('#toast-action-btn')?.click()`);
-    await waitFor(() => cdp.eval(`document.body.innerText.includes('Floor 27 - Front — White Sugar')`));
+    assert.equal(await cdp.eval(`document.body.innerText.includes('Floor 27 - Front — White Sugar')`), true, 'Hold should NOT remove alerts!');
 
-    // 3. Floor 2140: Verify Flavia 3x3 exact left-to-right order with ALL 9 real product photos loaded!
+    // Click direct "✓ Filled" on Cups (Floor 17) -> disappears -> go to Settings > Recent Changes (Undo) -> restore it!
+    await cdp.eval(`(() => {
+      const row = Array.from(document.querySelectorAll('.alert-card-row')).find(r => r.innerText.includes('Floor 17 — Cups'));
+      row.querySelector('[data-fulfill-alert]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`!document.body.innerText.includes('Floor 17 — Cups')`));
+    await cdp.eval(`window.location.hash = 'settings'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="recent-changes-card"]') !== null`));
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="recent-changes-card"]').innerText.includes('Cups filled on 17')`), true);
+    await saveScreenshot(cdp, '03-settings-undo-375-light.png');
+
+    // Click Undo on the top history entry ("Cups filled on 17") and confirm it returns to Alerts!
+    await cdp.eval(`(() => {
+      const row = Array.from(document.querySelectorAll('.history-row')).find(r => r.innerText.includes('Cups filled on 17'));
+      row.querySelector('[data-undo-history]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('.history-row')?.classList.contains('is-undone')`));
+    await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
+    await waitFor(() => cdp.eval(`document.body.innerText.includes('Floor 17 — Cups')`), 4000, 'Undo in Settings did not restore Floor 17 Cups alert!');
+
+    // 3. Floor 2140: Verify Flavia 10 pods (3x3 exact order + Cocoa Bliss!) with ALL 10 real product photos loaded!
     await cdp.eval(`window.location.hash = 'floor:loc-21-2140'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]') !== null`));
     await waitForAllImagesLoaded(cdp, '[data-testid="flavia-pods-grid"] img');
@@ -321,11 +331,12 @@ async function runTests() {
       'Bright Chai Spice',
       'Bright Lemon',
       'Bright English Breakfast',
+      'Cocoa Bliss',
     ]);
-    await cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]').scrollIntoView({ block: 'center' })`);
+    await cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]').scrollIntoView({ block: 'start' })`);
     await new Promise((r) => setTimeout(r, 150));
-    await checkLayoutNoClipping(cdp, 'Floor 2140 Flavia 3x3 375x667 Light');
-    await saveScreenshot(cdp, '02-flavia-3x3-375-light.png');
+    await checkLayoutNoClipping(cdp, 'Floor 2140 Flavia 10 375x667 Light');
+    await saveScreenshot(cdp, '02-flavia-10-cocoa-bliss-375-light.png');
 
     // 4. Floor 27 - Front: Verify Nespresso 12 pods with real photos + per-floor Flavors toggle!
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
@@ -383,26 +394,29 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Home Alerts 430x932 Dark');
     await saveScreenshot(cdp, '05-home-alerts-430-dark.png');
 
-    // 7. Update check 3.3.0 -> 3.3.1 preserves data
+    // 7. Screenshot Dark Mode Settings > Recent Changes (Undo) & update check 3.4.0 -> 3.4.1
+    await cdp.eval(`window.location.hash = 'settings'`);
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.0'`));
+    await checkLayoutNoClipping(cdp, 'Settings Undo 430x932 Dark');
+    await saveScreenshot(cdp, '04-settings-undo-430-dark.png');
+
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.3.0';", "const APP_VERSION = '3.3.1';");
+    swText = swText.replace("const APP_VERSION = '3.4.0';", "const APP_VERSION = '3.4.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.3.0';", "export const APP_VERSION = '3.3.1';");
+    verText = verText.replace("export const APP_VERSION = '3.4.0';", "export const APP_VERSION = '3.4.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
-    await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.3.0'`));
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.3.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.1'`),
       12000,
-      'App did not update to Version 3.3.1'
+      'App did not update to Version 3.4.1'
     );
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
     await waitFor(() => cdp.eval(`document.body.innerText.includes('KIND Bar')`));
 
-    console.log('All v3.3.0 E2E checks passed (21 real pod photos loaded, Flavia 3x3 exact order, Nespresso 12 + per-floor Flavors toggle, 2130 snacks rough levels + expiration dates, 1-tap Filled & hold-to-fulfill alerts + Undo, 3.3.0 -> 3.3.1 update)!');
+    console.log('All v3.4.0 E2E checks passed (hold removed, Flavia 10 incl Cocoa Bliss loaded, Settings Recent Changes Undo restores alerts, 3.4.0 -> 3.4.1 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

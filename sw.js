@@ -11,7 +11,7 @@
  * are NEVER deleted by an update.
  */
 
-const APP_VERSION = '3.3.0';
+const APP_VERSION = '3.4.0';
 const CACHE_PREFIX = 'pantry-route-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 
@@ -51,6 +51,7 @@ const APP_ASSETS = [
   './icons/pods/flavia-bright-chai-spice.png',
   './icons/pods/flavia-bright-lemon.png',
   './icons/pods/flavia-bright-english-breakfast.png',
+  './icons/pods/flavia-cocoa-bliss.png',
   './icons/pods/nespresso-forte.png',
   './icons/pods/nespresso-brazil.png',
   './icons/pods/nespresso-finezzo.png',

@@ -3227,6 +3227,9 @@ function applySingleUndoSnapshot(data, snap) {
     data.fullyOutOfStockItemIds = Array.isArray(snap.prevList) ? [...snap.prevList] : [];
     return true;
   }
+  if (snap.kind === 'item' || snap.kind === 'reminder') {
+    return undoBringLineDelivered(data, snap);
+  }
 
   const location = data.locations.find((l) => l.id === snap.locationId);
   if (!location) return false;
@@ -3255,6 +3258,21 @@ function applySingleUndoSnapshot(data, snap) {
     }
   } else if (snap.kind === 'reminder_add') {
     deleteFloorReminder(data, snap.locationId, snap.reminderId);
+  } else if (snap.kind === 'reminder_restore') {
+    if (!Array.isArray(location.reminders)) location.reminders = [];
+    if (snap.reminder && !location.reminders.some((r) => r.id === snap.reminder.id)) {
+      location.reminders.unshift({ ...snap.reminder });
+    }
+  } else if (snap.kind === 'exp_add') {
+    if (snap.expirationId) deleteLocationExpiration(data, snap.locationId, snap.expirationId);
+  } else if (snap.kind === 'exp_delete') {
+    if (snap.expiration) {
+      if (!Array.isArray(location.expirations)) location.expirations = [];
+      if (!location.expirations.some((e) => e.id === snap.expiration.id)) {
+        location.expirations.push({ ...snap.expiration });
+        location.expirations.sort((a, b) => a.date.localeCompare(b.date));
+      }
+    }
   } else if (snap.kind === 'multi_reminders') {
     for (const prev of snap.prevStates || []) {
       const rem = location.reminders?.find((r) => r.id === prev.id);
@@ -3272,6 +3290,47 @@ function applySingleUndoSnapshot(data, snap) {
 
 export function undoBatchAction(data, snapshot) {
   return applySingleUndoSnapshot(data, snapshot);
+}
+
+/**
+ * Records an undoable action in `data.actionHistory` (kept up to 40 entries)
+ * so the user can undo accidental changes later from Settings > Recent Changes (Undo).
+ */
+export function recordActionHistory(data, label, undoSnapshot, now = new Date(), { linkedQuickLogId = null } = {}) {
+  if (!data || !undoSnapshot) return null;
+  if (!Array.isArray(data.actionHistory)) data.actionHistory = [];
+  const entry = {
+    id: generateId('hist'),
+    label: String(label || 'Changed item').slice(0, 140),
+    createdAt: now.toISOString(),
+    undoSnapshot,
+    undone: false,
+    linkedQuickLogId,
+  };
+  data.actionHistory.unshift(entry);
+  if (data.actionHistory.length > 40) {
+    data.actionHistory.length = 40;
+  }
+  return entry;
+}
+
+export function undoHistoryEntry(data, historyId) {
+  const entry = (data?.actionHistory || []).find((h) => h.id === historyId);
+  if (!entry || entry.undone || !entry.undoSnapshot) return { ok: false, entry: null };
+  const ok = applySingleUndoSnapshot(data, entry.undoSnapshot);
+  if (ok) {
+    entry.undone = true;
+    if (entry.linkedQuickLogId) {
+      const q = (data.quickLog || []).find((x) => x.id === entry.linkedQuickLogId);
+      if (q) q.undone = true;
+    }
+  }
+  return { ok, entry };
+}
+
+export function clearActionHistory(data) {
+  if (!data) return;
+  data.actionHistory = [];
 }
 
 /**
@@ -3319,6 +3378,7 @@ export function applyQuickLogCommand(
       };
       data.quickLog.unshift(logEntry);
       if (data.quickLog.length > 12) data.quickLog.length = 12;
+      recordActionHistory(data, `Quick Log: ${reply}`, undoSnapshot, now, { linkedQuickLogId: logEntry.id });
       return { ok: true, message: reply, entry: logEntry };
     }
   }
@@ -3429,6 +3489,7 @@ export function applyQuickLogCommand(
   if (data.quickLog.length > 12) {
     data.quickLog.length = 12;
   }
+  recordActionHistory(data, `Quick Log: ${finalReply}`, batchSnapshot, now, { linkedQuickLogId: logEntry.id });
 
   return { ok: true, message: finalReply, entry: logEntry };
 }
@@ -3437,6 +3498,10 @@ export function undoQuickLogEntry(data, logId) {
   const entry = (data.quickLog || []).find((q) => q.id === logId);
   if (!entry || entry.undone || !entry.undoSnapshot) return false;
   const ok = applySingleUndoSnapshot(data, entry.undoSnapshot);
-  if (ok) entry.undone = true;
+  if (ok) {
+    entry.undone = true;
+    const h = (data.actionHistory || []).find((x) => x.linkedQuickLogId === logId);
+    if (h) h.undone = true;
+  }
   return ok;
 }

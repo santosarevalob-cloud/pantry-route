@@ -102,6 +102,8 @@ export const FLAVIA_POD_ITEM_IDS = [
   'item-flavia-bright-chai-spice',
   'item-flavia-bright-lemon',
   'item-flavia-bright-english-breakfast',
+  // Row 4
+  'item-flavia-cocoa-bliss',
 ];
 
 export const NESPRESSO_POD_ITEM_IDS = [
@@ -450,6 +452,7 @@ export function createSeedItems() {
       ['item-flavia-bright-chai-spice', 'Bright Chai Spice'],
       ['item-flavia-bright-lemon', 'Bright Lemon'],
       ['item-flavia-bright-english-breakfast', 'Bright English Breakfast'],
+      ['item-flavia-cocoa-bliss', 'Cocoa Bliss'],
     ].map(([id, name]) => ({
       id,
       name,
@@ -1238,6 +1241,7 @@ export function createInitialData(now = new Date()) {
     bringPickedUp: {},
     contacts: [],
     quickLog: [],
+    actionHistory: [],
     fullyOutOfStockItemIds: [],
   };
 }
