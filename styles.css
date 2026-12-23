@@ -1667,8 +1667,77 @@ a {
 .snack-tile.is-next .milk-tile-badge { background: var(--next); color: #ffffff; }
 .snack-tile.is-wait { border-color: var(--wait-border); background: var(--wait-bg); }
 .snack-tile.is-wait .milk-tile-badge { background: var(--wait); color: #ffffff; }
+.snack-tile.is-out { border-color: var(--plum-border); background: var(--plum-bg); }
+.snack-tile.is-out .milk-tile-badge { background: var(--plum); color: #ffffff; }
+.snack-tile.is-low { border-color: var(--low-border); background: var(--low-bg); }
+.snack-tile.is-low .milk-tile-badge { background: var(--low); color: #ffffff; }
+.snack-tile.is-half { border-color: var(--wait-border); background: var(--wait-bg); }
+.snack-tile.is-half .milk-tile-badge { background: var(--wait); color: #ffffff; }
 .snack-tile.is-ok { border-color: var(--green-border); background: var(--green-bg); }
 .snack-tile.is-ok .milk-tile-badge { background: var(--green); color: #ffffff; }
+
+.rough-level-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.rough-level-btn {
+  min-height: 52px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 0.98rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.rough-level-btn.tone-green.is-active { background: var(--green); border-color: var(--green); color: var(--accent-text); }
+.rough-level-btn.tone-blue.is-active { background: var(--wait); border-color: var(--wait); color: #ffffff; }
+.rough-level-btn.tone-low.is-active { background: var(--low); border-color: var(--low); color: #ffffff; }
+.rough-level-btn.tone-plum.is-active { background: var(--plum); border-color: var(--plum); color: #ffffff; }
+
+.pod-brand-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pod-manage-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-tint);
+}
+
+.pod-manage-row.is-on {
+  border-color: var(--green-border);
+  background: var(--green-bg);
+}
+
+.alert-fulfill-btn {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--accent-text);
+  font-weight: 750;
+}
+
+.alert-card-row {
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.alert-card-row.is-holding {
+  transform: scale(0.975);
+  opacity: 0.88;
+}
 
 .snack-photo-img,
 .pod-placeholder-svg {
@@ -1677,14 +1746,16 @@ a {
 }
 
 .snack-tile-name {
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   font-weight: 600;
-  line-height: 1.15;
+  line-height: 1.18;
   color: var(--text);
   max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .snack-tile-fallback {

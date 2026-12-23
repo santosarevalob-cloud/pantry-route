@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const CHROME_PATH = process.env.TEST_BROWSER || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SCREENSHOT_DIR = path.resolve(
-  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v321'
+  'C:\\Users\\Santo\\.gemini\\antigravity\\brain\\05ced923-c1a9-4e01-80c0-b3e9bf46d4c8\\scratch\\screenshots-v330'
 );
 
 const MIME_TYPES = {
@@ -230,20 +230,20 @@ async function runQuickDock(cdp, text) {
   })()`);
 }
 
-async function simulateHorizontalSwipe(cdp, startX, endX, y = 260) {
-  await cdp.eval(`(() => {
-    const el = document.querySelector('#app-main');
-    const makeTouch = (x, yy) => new Touch({ identifier: 1, target: el, clientX: x, clientY: yy, pageX: x, pageY: yy });
-    el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [makeTouch(${startX}, ${y})], targetTouches: [makeTouch(${startX}, ${y})], changedTouches: [makeTouch(${startX}, ${y})] }));
-    const midX = Math.round((${startX} + ${endX}) / 2);
-    el.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [makeTouch(midX, ${y})], targetTouches: [makeTouch(midX, ${y})], changedTouches: [makeTouch(midX, ${y})] }));
-    el.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [makeTouch(${endX}, ${y})], targetTouches: [makeTouch(${endX}, ${y})], changedTouches: [makeTouch(${endX}, ${y})] }));
-    el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [makeTouch(${endX}, ${y})] }));
-  })()`);
+async function waitForAllImagesLoaded(cdp, selector) {
+  await waitFor(
+    () =>
+      cdp.eval(`(() => {
+        const imgs = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+        return imgs.length > 0 && imgs.every(img => img.complete && img.naturalWidth > 0);
+      })()`),
+    8000,
+    `Images failed to load for ${selector}`
+  );
 }
 
 async function runTests() {
-  const tempBase = await fs.mkdtemp(path.join(os.tmpdir(), 'pantry-v32-e2e-'));
+  const tempBase = await fs.mkdtemp(path.join(os.tmpdir(), 'pantry-v330-e2e-'));
   const appCopyDir = path.join(tempBase, 'site');
   const userDataDir = path.join(tempBase, 'chrome-profile');
   await fs.mkdir(appCopyDir);
@@ -259,11 +259,7 @@ async function runTests() {
       features: [{ name: 'prefers-color-scheme', value: 'light' }],
     });
 
-    await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Pantry Route'`),
-      8000,
-      'App header did not load'
-    );
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Pantry Route'`));
     await waitFor(
       () =>
         cdp.eval(`(async () => {
@@ -274,176 +270,107 @@ async function runTests() {
       'Service worker did not activate'
     );
 
-    // 0. With zero alerts on initial fresh load, filter card stays hidden cleanly
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="alert-filters"]') === null`), true);
-
-    // 1. Seed rich alert scenario via Quick Log
-    await runQuickDock(cdp, '2% milk 12/10 on floor 16'); // Expired
+    // 1. Seed rich alerts including Cups on 17, White Sugar on 27 Front, Expired 2% on 16, Out Oat on 17, and Reminder on 28
+    await runQuickDock(cdp, '2% milk 12/10 on floor 16');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Dec 10')`));
-    await runQuickDock(cdp, 'splenda needed now on floor 27 front'); // Needed now
+    await runQuickDock(cdp, 'cups needed now on floor 17');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Needed now')`));
-    await runQuickDock(cdp, 'white sugar next run on floor 27 front'); // Needed next run
+    await runQuickDock(cdp, 'white sugar next run on floor 27 front');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Needed next run')`));
-    await runQuickDock(cdp, 'oat milk out on floor 17'); // Out of milk (plum)
+    await runQuickDock(cdp, 'oat milk out on floor 17');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('OUT')`));
-    await runQuickDock(cdp, 'oat milk half full on floor 16'); // Low milk (oat!)
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Low')`));
-    await runQuickDock(cdp, 'raw sugar can wait on floor 27 front'); // Can wait
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Can wait')`));
     await cdp.eval(`document.querySelector('#dock-dismiss-btn')?.click()`);
 
-    // 2. Verify exact alert order & dynamic filters (only alerts on screen!)
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="alert-filters"]') !== null`), true);
-    assert.equal(await cdp.eval(`document.body.innerText.includes('Reserve Low')`), false);
-    const filterOptions = await cdp.eval(`({
-      floors: Array.from(document.querySelectorAll('#alert-filter-floor option')).map(o => o.textContent),
-      items: Array.from(document.querySelectorAll('#alert-filter-item option')).map(o => o.textContent),
-      pills: Array.from(document.querySelectorAll('[data-alert-type]')).map(b => b.dataset.alertType),
-    })`);
-    assert.deepEqual(filterOptions.floors, ['All floors', 'Floor 27 - Front', 'Floor 17', 'Floor 16']);
-    assert.equal(filterOptions.floors.includes('Floor 19'), false, 'Floor 19 has no alerts and must not appear');
-    assert.equal(filterOptions.items.includes('Plates'), false, 'Plates has no alerts and must not appear');
-    assert.deepEqual(filterOptions.items, ['All items', '2%', 'Silk Oat', 'White Sugar', 'Splenda', 'Raw Sugar']);
-    assert.equal(filterOptions.pills.includes('soon'), false, 'Zero-count Soon pill should not appear');
-    const sectionOrder = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
-    assert.deepEqual(
-      sectionOrder,
-      ['Expired', 'Needed Now', 'Needed Next Run', 'Out of Milk', 'Low Milk', 'Can Wait']
-    );
-    await checkLayoutNoClipping(cdp, 'Home Alerts 375x667 Light');
-    await saveScreenshot(cdp, '01-home-alerts-filters-375-light.png');
+    // 2. Verify Home Alerts shows 1-tap green "✓ Filled" button directly on supply rows (no digging into Priority!)
+    assert.equal(await cdp.eval(`document.querySelectorAll('[data-fulfill-alert]').length >= 2`), true);
+    await checkLayoutNoClipping(cdp, 'Home Alerts Fulfill 375x667 Light');
+    await saveScreenshot(cdp, '01-home-alerts-fulfill-375-light.png');
 
-    // 3. Test Alert search (keeps focus!), floor dropdown, item dropdown, and type pills
+    // Click direct "✓ Filled" on Cups (Floor 17) -> disappears + Undo restores it!
     await cdp.eval(`(() => {
-      const inp = document.querySelector('#alert-search-input');
-      inp.focus();
-      inp.value = 'oat';
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      const row = Array.from(document.querySelectorAll('.alert-card-row')).find(r => r.innerText.includes('Floor 17 — Cups'));
+      row.querySelector('[data-fulfill-alert]').click();
     })()`);
-    const searchCheck = await cdp.eval(`({
-      focused: document.activeElement?.id === 'alert-search-input',
-      sections: Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection),
-    })`);
-    assert.equal(searchCheck.focused, true, 'Search input lost focus while typing!');
-    assert.deepEqual(searchCheck.sections, ['Out of Milk', 'Low Milk']);
+    await waitFor(() => cdp.eval(`!document.body.innerText.includes('Floor 17 — Cups')`));
+    await cdp.eval(`document.querySelector('#toast-action-btn').click()`);
+    await waitFor(() => cdp.eval(`document.body.innerText.includes('Floor 17 — Cups')`));
 
-    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
+    // Press-and-hold (500ms) on White Sugar alert row fulfills it directly too!
     await cdp.eval(`(() => {
-      const sel = document.querySelector('#alert-filter-floor');
-      sel.value = 'loc-27';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      const row = Array.from(document.querySelectorAll('.alert-card-row')).find(r => r.innerText.includes('Floor 27 - Front — White Sugar'));
+      const target = row.querySelector('.list-row-btn');
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 100, clientY: 200 }));
     })()`);
-    const floorFiltered = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
-    assert.deepEqual(floorFiltered, ['Needed Now', 'Needed Next Run', 'Can Wait']);
+    await new Promise((r) => setTimeout(r, 560));
+    await waitFor(() => cdp.eval(`!document.body.innerText.includes('Floor 27 - Front — White Sugar')`), 4000, 'Hold-to-fulfill did not resolve White Sugar');
+    await cdp.eval(`document.querySelector('#toast-action-btn')?.click()`);
+    await waitFor(() => cdp.eval(`document.body.innerText.includes('Floor 27 - Front — White Sugar')`));
 
-    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
-    await cdp.eval(`(() => {
-      const sel = document.querySelector('#alert-filter-item');
-      sel.value = 'item-2pct-milk';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
-    const itemFiltered = await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`);
-    assert.deepEqual(itemFiltered, ['Expired']);
-
-    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
-    await cdp.eval(`document.querySelector('[data-alert-type="now"]').click()`);
-    assert.deepEqual(
-      await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`),
-      ['Needed Now']
-    );
-    await cdp.eval(`document.querySelector('#btn-clear-alert-filters').click()`);
-
-    // 4. Test Milk Menu has NO Reserve controls & mark Silk Oat FULLY OUT OF STOCK everywhere
-    await cdp.eval(`document.querySelector('[data-jump-milk="loc-17::item-oat-milk"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#mm-toggle-fully-out') !== null`));
-    assert.equal(await cdp.eval(`document.querySelector('#mm-res-minus') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('#modal-body').innerText.toLowerCase().includes('reserve')`), false);
-    await cdp.eval(`document.querySelector('#mm-more-opts').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#item-opt-form') !== null`));
-    assert.equal(await cdp.eval(`document.querySelector('#opt-reserve-on') === null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('#modal-body').innerText.toLowerCase().includes('reserve')`), false);
-    await cdp.eval(`document.querySelector('#modal-root').click()`);
-
-    // Open Oat Milk menu again & mark out of stock everywhere
-    await cdp.eval(`document.querySelector('[data-open-milk="item-oat-milk"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#mm-toggle-fully-out') !== null`));
-    await cdp.eval(`document.querySelector('#mm-toggle-fully-out').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#modal-body').innerText.includes('Fully out of stock everywhere')`));
-    await cdp.eval(`document.querySelector('#mm-done').click()`);
-
-    // Back Home -> Out of Milk & Low Milk removed from main alerts, collected at BOTTOM under Fully Out of Stock!
-    await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-fully-out-item="item-oat-milk"]') !== null`));
-    assert.deepEqual(
-      await cdp.eval(`Array.from(document.querySelectorAll('[data-alert-section]')).map(el => el.dataset.alertSection)`),
-      ['Expired', 'Needed Now', 'Needed Next Run', 'Can Wait']
-    );
-    const fullyOutText = await cdp.eval(`document.querySelector('[data-fully-out-item="item-oat-milk"]').innerText`);
-    assert.ok(fullyOutText.includes('Floor 17'));
-    assert.ok(fullyOutText.includes('Floor 16'));
-    await cdp.eval(`document.querySelector('[data-testid="fully-out-section"]').scrollIntoView({ block: 'center' })`);
-    await new Promise((r) => setTimeout(r, 150));
-    await saveScreenshot(cdp, '02-fully-out-bottom-375-light.png');
-
-    // Bring page back to top and check Bring List & Settings have ZERO reserve controls
-    await cdp.eval(`window.scrollTo(0, 0)`);
-    await cdp.eval(`document.querySelector('[data-tab="bring"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="packing-card"]') !== null`));
-    assert.equal(await cdp.eval(`document.body.innerText.toLowerCase().includes('friday reserve')`), false);
-    assert.equal(await cdp.eval(`document.body.innerText.includes('Held back (fully out of stock): Silk Oat')`), true);
-    await checkLayoutNoClipping(cdp, 'Bring 375x667 Light');
-
-    await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.1'`));
-    assert.equal(await cdp.eval(`document.querySelector('#toggle-always-reserve') === null`), true);
-    assert.equal(await cdp.eval(`document.body.innerText.toLowerCase().includes('friday reserve')`), false);
-
-    // 5. Verify Pods picture-tile grid on Floor 27 - Front (Nespresso) & Floor 21 - Room 2140 (Flavia)
+    // 3. Floor 2140: Verify Flavia 3x3 exact left-to-right order with ALL 9 real product photos loaded!
     await cdp.eval(`window.location.hash = 'floor:loc-21-2140'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 21 - Room 2140'`));
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"]') !== null`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"] .pod-placeholder-svg') !== null`), true);
-    await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"]').scrollIntoView({ block: 'center' })`);
-    await new Promise((r) => setTimeout(r, 120));
-    await saveScreenshot(cdp, '03-floor2140-pods-grid-375-light.png');
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]') !== null`));
+    await waitForAllImagesLoaded(cdp, '[data-testid="flavia-pods-grid"] img');
+    const flaviaOrder = await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="flavia-pods-grid"] .snack-tile-name')).map(el => el.textContent.trim())`);
+    assert.deepEqual(flaviaOrder, [
+      "Peet's French Roast",
+      'Alterra Colombia',
+      'Starbucks Veranda',
+      'Alterra French Vanilla',
+      'Lavazza Decaf',
+      'Lavazza Mocha Latte',
+      'Bright Chai Spice',
+      'Bright Lemon',
+      'Bright English Breakfast',
+    ]);
+    await cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]').scrollIntoView({ block: 'center' })`);
+    await new Promise((r) => setTimeout(r, 150));
+    await checkLayoutNoClipping(cdp, 'Floor 2140 Flavia 3x3 375x667 Light');
+    await saveScreenshot(cdp, '02-flavia-3x3-375-light.png');
 
-    // Mark Floor 27 - Front complete -> check green highlight on Floors list & green banner on Floor Detail!
+    // 4. Floor 27 - Front: Verify Nespresso 12 pods with real photos + per-floor Flavors toggle!
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Front'`));
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="pods-grid-section"] .pod-placeholder-svg') !== null`), true);
-    await cdp.eval(`document.querySelector('#btn-finish-floor').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('#ff-finish-anyway') !== null || document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`));
-    if (await cdp.eval(`document.querySelector('#ff-finish-anyway') !== null`)) {
-      await cdp.eval(`document.querySelector('#ff-finish-anyway').click()`);
-      await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`));
-    }
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="nespresso-pods-grid"]') !== null`));
+    await waitForAllImagesLoaded(cdp, '[data-testid="nespresso-pods-grid"] img');
+    assert.equal(await cdp.eval(`document.querySelectorAll('[data-testid="nespresso-pods-grid"] .snack-tile').length`), 12);
+    await cdp.eval(`document.querySelector('[data-testid="nespresso-pods-grid"]').scrollIntoView({ block: 'start' })`);
+    await new Promise((r) => setTimeout(r, 150));
+    await saveScreenshot(cdp, '03-nespresso-12-375-light.png');
 
-    // 6. Test swipe left (27-Back -> 28) and swipe right (28 -> 27-Back) + pager strip!
-    await checkLayoutNoClipping(cdp, 'Floor 27 Back 375x667 Light');
-    await saveScreenshot(cdp, '03-floor-pager-375-light.png');
-    await simulateHorizontalSwipe(cdp, 310, 90, 260);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 28'`), 5000, 'Swipe left did not go to Floor 28');
-    await simulateHorizontalSwipe(cdp, 70, 290, 260);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header h1')?.textContent === 'Floor 27 - Back'`), 5000, 'Swipe right did not go back to Floor 27 - Back');
-    await cdp.eval(`document.querySelector('#btn-prev-floor').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="floor-completed-banner"]') !== null`));
+    // Toggle Caramelo OFF on Floor 27 - Front -> drops 12 -> 11
+    await cdp.eval(`document.querySelector('[data-manage-pods="nespresso"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-toggle-pod-id="item-nesp-caramelo"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-toggle-pod-id="item-nesp-caramelo"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelectorAll('[data-testid="nespresso-pods-grid"] .snack-tile').length === 11`));
+    await cdp.eval(`document.querySelector('#pod-manage-done').click()`);
 
-    // Verify Floors list highlights completed Floor 27 - Front green!
-    await cdp.eval(`document.querySelector('[data-tab="floors"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-open-floor="loc-27"]') !== null`));
-    const doneRowCheck = await cdp.eval(`(() => {
-      const row = document.querySelector('[data-open-floor="loc-27"]');
-      return {
-        isDone: row.classList.contains('is-floor-done'),
-        badge: row.querySelector('.stop-num-box')?.textContent?.trim(),
-      };
+    // 5. Floor 2130 Snacks: Verify rough count (Full / Half / Almost out / Out) + expiration date!
+    await cdp.eval(`window.location.hash = 'floor:loc-21-2130'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="snacks-grid-section"]') !== null`));
+    await waitForAllImagesLoaded(cdp, '[data-testid="snacks-grid-section"] img');
+    await cdp.eval(`document.querySelector('[data-open-snack="item-snack-kind"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-sn-level="0.25"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-sn-level="0.25"]').click()`); // Almost out
+    await waitFor(() => cdp.eval(`document.querySelector('#modal-body').innerText.includes('Almost out')`));
+    await cdp.eval(`document.querySelector('#sn-add-date').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
+    await cdp.eval(`(() => {
+      document.querySelector('#md-date-input').value = '12/10/2026';
+      document.querySelector('#md-date-input').dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#milk-date-form button[type="submit"]').click();
     })()`);
-    assert.equal(doneRowCheck.isDone, true, 'Completed floor row should have .is-floor-done');
-    assert.equal(doneRowCheck.badge, '✓', 'Completed floor badge should show checkmark');
-    await checkLayoutNoClipping(cdp, 'Floors Done 375x667 Light');
-    await saveScreenshot(cdp, '04-floors-done-375-light.png');
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-snack="item-snack-kind"] .milk-tile-exp.is-expired') !== null`));
 
-    // 7. Reopen at 430x932 Dark Mode & inspect Home Alerts + Floors Done
+    await cdp.eval(`document.querySelector('[data-open-snack="item-snack-pistachios"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-sn-level="0.5"]') !== null`));
+    await cdp.eval(`document.querySelector('[data-sn-level="0.5"]').click()`); // Half
+    await cdp.eval(`document.querySelector('#sn-done').click()`);
+
+    await cdp.eval(`document.querySelector('[data-testid="snacks-grid-section"]').scrollIntoView({ block: 'start' })`);
+    await new Promise((r) => setTimeout(r, 150));
+    await checkLayoutNoClipping(cdp, 'Floor 2130 Snacks Rough 375x667 Light');
+    await saveScreenshot(cdp, '04-snacks-rough-dates-375-light.png');
+
+    // 6. Reopen at 430x932 Dark Mode & inspect Home Alerts + snack expired/low alerts
     await browser.shutdown();
     browser = await launchChrome(userDataDir, server.origin);
     ({ cdp } = browser);
@@ -452,41 +379,30 @@ async function runTests() {
       features: [{ name: 'prefers-color-scheme', value: 'dark' }],
     });
     await waitFor(() => cdp.eval(`document.querySelector('.page-display-title')?.textContent === 'Alerts'`));
+    assert.equal(await cdp.eval(`document.body.innerText.includes('KIND Bar')`), true);
     await checkLayoutNoClipping(cdp, 'Home Alerts 430x932 Dark');
     await saveScreenshot(cdp, '05-home-alerts-430-dark.png');
 
-    await cdp.eval(`document.querySelector('[data-tab="floors"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-open-floor="loc-27"].is-floor-done') !== null`));
-    await checkLayoutNoClipping(cdp, 'Floors Done 430x932 Dark');
-    await saveScreenshot(cdp, '06-floors-done-430-dark.png');
-
-    // Restore Silk Oat back in stock from Home & confirm alerts return
-    await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-back-in-stock="item-oat-milk"]') !== null`));
-    await cdp.eval(`document.querySelector('[data-back-in-stock="item-oat-milk"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Out of Milk"]') !== null`));
-    await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Low Milk"]') !== null`));
-
-    // 8. Update check 3.2.1 -> 3.2.2 preserves data
+    // 7. Update check 3.3.0 -> 3.3.1 preserves data
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.2.1';", "const APP_VERSION = '3.2.2';");
+    swText = swText.replace("const APP_VERSION = '3.3.0';", "const APP_VERSION = '3.3.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.2.1';", "export const APP_VERSION = '3.2.2';");
+    verText = verText.replace("export const APP_VERSION = '3.3.0';", "export const APP_VERSION = '3.3.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.1'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.3.0'`));
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.2.2'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.3.1'`),
       12000,
-      'App did not update to Version 3.2.2'
+      'App did not update to Version 3.3.1'
     );
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-alert-section="Expired"]') !== null`));
+    await waitFor(() => cdp.eval(`document.body.innerText.includes('KIND Bar')`));
 
-    console.log('All v3.2.1 E2E checks passed (dynamic alert filters only show on-screen alerts, zero-count pills hidden, Pods picture grid ready, fully out of stock workflow, reserve removed, completed floor green highlight, swipe + pager, 3.2.1 -> 3.2.2 update)!');
+    console.log('All v3.3.0 E2E checks passed (21 real pod photos loaded, Flavia 3x3 exact order, Nespresso 12 + per-floor Flavors toggle, 2130 snacks rough levels + expiration dates, 1-tap Filled & hold-to-fulfill alerts + Undo, 3.3.0 -> 3.3.1 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

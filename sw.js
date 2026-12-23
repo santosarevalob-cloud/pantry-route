@@ -11,7 +11,7 @@
  * are NEVER deleted by an update.
  */
 
-const APP_VERSION = '3.2.1';
+const APP_VERSION = '3.3.0';
 const CACHE_PREFIX = 'pantry-route-cache-';
 const CACHE_NAME = `${CACHE_PREFIX}v${APP_VERSION}`;
 
@@ -42,6 +42,27 @@ const APP_ASSETS = [
   './icons/snacks/skinnypop.png',
   './icons/snacks/hippeas.png',
   './icons/snacks/rold-gold.png',
+  './icons/pods/flavia-peets-french-roast.png',
+  './icons/pods/flavia-alterra-colombia.png',
+  './icons/pods/flavia-starbucks-veranda.png',
+  './icons/pods/flavia-alterra-french-vanilla.png',
+  './icons/pods/flavia-lavazza-decaf.png',
+  './icons/pods/flavia-lavazza-mocha-latte.png',
+  './icons/pods/flavia-bright-chai-spice.png',
+  './icons/pods/flavia-bright-lemon.png',
+  './icons/pods/flavia-bright-english-breakfast.png',
+  './icons/pods/nespresso-forte.png',
+  './icons/pods/nespresso-brazil.png',
+  './icons/pods/nespresso-finezzo.png',
+  './icons/pods/nespresso-indonesia.png',
+  './icons/pods/nespresso-vanilio.png',
+  './icons/pods/nespresso-ristretto-intenso.png',
+  './icons/pods/nespresso-decaffeinato.png',
+  './icons/pods/nespresso-leggero.png',
+  './icons/pods/nespresso-ristretto.png',
+  './icons/pods/nespresso-caramelo.png',
+  './icons/pods/nespresso-colombia.png',
+  './icons/pods/nespresso-guatemala.png',
   './js/version.js',
   './js/dates.js',
   './js/seed-data.js',

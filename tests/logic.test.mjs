@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createInitialData } from '../js/seed-data.js';
+import {
+  FLAVIA_POD_ITEM_IDS,
+  NESPRESSO_POD_ITEM_IDS,
+  createInitialData,
+} from '../js/seed-data.js';
 import {
   addFloorReminder,
   addLocationExpiration,
@@ -69,7 +73,7 @@ test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, 
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 11);
+  assert.equal(data.dataVersion, 12);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -136,7 +140,7 @@ test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, 
   const f2100 = data.locations.find((l) => l.name === '21 - Room 2100');
   const catMap = buildCategoryMap(data.categories);
   const co2 = data.items.find((i) => i.name === 'CO2 Tank');
-  const flavia = data.items.find((i) => i.name === 'Flavia Packets');
+  const flavia = data.items.find((i) => i.id === 'item-flavia-peets-french-roast');
   assert.equal(isItemEnabledOnLocation(f2100, co2, catMap), false);
   assert.equal(isItemEnabledOnLocation(f2100, flavia, catMap), true);
   assert.equal(isItemEnabledOnLocation(f19, co2, catMap), true);
@@ -146,7 +150,7 @@ test('Level tracking logic: Empty = OUT, 1/4 = LOW, 1/2 and Full = OK, null = un
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
   const f27 = data.locations.find((l) => l.name === '27 - Front');
-  const pods = data.items.find((i) => i.name === 'Nespresso Pods');
+  const pods = data.items.find((i) => i.id === 'item-nesp-forte');
 
   assert.equal(pods.trackMode, 'level');
   assert.equal(getItemStockStatus(getLocationItemEntry(f27, pods), pods), 'uncounted');
@@ -209,7 +213,7 @@ test('v11 removes reserve tracking cleanly on upgrade while preserving active co
   addLocationExpiration(oldV10, f27Old.id, 'item-whole-milk', '2026-12-20', 1, 'Full', tue);
 
   const data = migrateData(oldV10);
-  assert.equal(data.dataVersion, 11);
+  assert.equal(data.dataVersion, 12);
   assert.equal(data.settings.alwaysShowFridayReserve, false);
   const f27 = data.locations.find((l) => l.name === '27 - Front');
   const whole = data.items.find((i) => i.name === 'Whole');
@@ -445,7 +449,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 11);
+  assert.equal(upgraded.dataVersion, 12);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -484,7 +488,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 11);
+  assert.equal(upgraded.dataVersion, 12);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -503,7 +507,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 11);
+  assert.equal(upgraded.dataVersion, 12);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -863,7 +867,7 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   setLocationItemCount(v6, f27v6.id, 'item-whole-milk', 0.5, tueMorning);
 
   const data = migrateData(v6);
-  assert.equal(data.dataVersion, 11);
+  assert.equal(data.dataVersion, 12);
 
   const catMap = buildCategoryMap(data.categories);
   const skim = data.items.find((i) => i.id === 'item-skim-milk');
@@ -974,7 +978,7 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   setLocationItemCount(v7, 'loc-27', 'item-whole-milk', 0.5, now);
 
   const data = migrateData(v7);
-  assert.equal(data.dataVersion, 11);
+  assert.equal(data.dataVersion, 12);
   const catMap = buildCategoryMap(data.categories);
 
   const front = data.locations.find((l) => l.id === 'loc-27');
@@ -987,8 +991,9 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   assert.equal(front.hasFruitCheck, false);
   assert.equal(front.cleanTimerMinutes, 0);
 
-  // Front: has pods/sugar/milk, NO tableware/supplies/espresso/powders/CO2
-  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-nespresso-pods'), catMap), true);
+  // Front: has Nespresso pods/sugar/milk, NO tableware/supplies/espresso/powders/CO2/Flavia
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-nesp-forte'), catMap), true);
+  assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-flavia-peets-french-roast'), catMap), false);
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-cups'), catMap), false);
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-lids'), catMap), false);
   assert.equal(isItemEnabledOnLocation(front, data.items.find((i) => i.id === 'item-stirrers'), catMap), false);
@@ -1001,8 +1006,8 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   // Back: ONLY Compass Emblem espresso, tableware ON, NO CO2/pods/Flavia/powders
   assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-compass-emblem'), catMap), true);
   assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-illy-regular'), catMap), false);
-  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-nespresso-pods'), catMap), false);
-  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-flavia-packets'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-nesp-forte'), catMap), false);
+  assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-flavia-peets-french-roast'), catMap), false);
   assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-french-vanilla'), catMap), false);
   assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-co2-tank'), catMap), false);
   assert.equal(isItemEnabledOnLocation(back, data.items.find((i) => i.id === 'item-forks'), catMap), true);
@@ -1020,13 +1025,84 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   assert.equal(applyQuickLogCommand(data, '27 back needs compass', now).ok, true);
   assert.equal(back.inventory['item-compass-emblem'].checkStatus, 'next');
 
-  assert.equal(applyQuickLogCommand(data, '27 front needs nespresso now', now).ok, true);
-  assert.equal(front.inventory['item-nespresso-pods'].checkStatus, 'now');
+  assert.equal(applyQuickLogCommand(data, '27 front needs forte now', now).ok, true);
+  assert.equal(front.inventory['item-nesp-forte'].checkStatus, 'now');
 
   assert.equal(applyQuickLogCommand(data, '2130 needs pistachos and blue almond', now).ok, true);
-  assert.equal(f2130.inventory['item-snack-pistachios'].checkStatus, 'next');
-  assert.equal(f2130.inventory['item-snack-blue-almond'].checkStatus, 'next');
-  assert.equal(f2130.inventory['item-almond-milk']?.checkStatus ?? null, null);
+  assert.equal(f2130.inventory['item-snack-pistachios'].activeCount, 0.25);
+  assert.equal(f2130.inventory['item-snack-blue-almond'].activeCount, 0.25);
+  assert.equal(f2130.inventory['item-almond-milk']?.activeCount ?? null, null);
+});
+
+test('v12 adds 9 Flavia (3x3) + 12 Nespresso flavors and upgrades 2130 snacks to rough levels + expiration dates', () => {
+  const now = localTime(2026, 12, 23, 9, 45);
+  const v11 = createInitialData(now);
+  v11.dataVersion = 11;
+  // Simulate v11 generic pods & checklist snacks
+  v11.items = v11.items.filter(
+    (it) => !FLAVIA_POD_ITEM_IDS.includes(it.id) && !NESPRESSO_POD_ITEM_IDS.includes(it.id)
+  );
+  v11.items.push(
+    { id: 'item-flavia-packets', name: 'Flavia Packets', categoryId: 'cat-pods', unit: 'boxes', trackMode: 'level', tracksExpiration: false, requiresMachine: true, bringTiming: 'finishing', defaultTarget: 1, defaultLowAt: 0.25 },
+    { id: 'item-nespresso-pods', name: 'Nespresso Pods', categoryId: 'cat-pods', unit: 'boxes', trackMode: 'level', tracksExpiration: false, requiresMachine: true, bringTiming: 'finishing', defaultTarget: 1, defaultLowAt: 0.25 }
+  );
+  for (const it of v11.items) {
+    if (it.categoryId === 'cat-snacks') {
+      it.trackMode = 'count';
+      it.tracksExpiration = false;
+    }
+  }
+  const f2140Old = v11.locations.find((l) => l.id === 'loc-21-2140');
+  f2140Old.machines[0].usedItemIds = ['item-flavia-packets'];
+  const f27Old = v11.locations.find((l) => l.id === 'loc-27');
+  f27Old.machines[0].usedItemIds = ['item-nespresso-pods'];
+
+  const data = migrateData(v11);
+  assert.equal(data.dataVersion, 12);
+
+  // Flavia 9 in exact 3x3 left-to-right order
+  const flaviaItems = data.items.filter((it) => it.podBrand === 'flavia');
+  assert.deepEqual(
+    flaviaItems.map((it) => it.id),
+    FLAVIA_POD_ITEM_IDS
+  );
+  assert.equal(flaviaItems.length, 9);
+
+  // Nespresso 12 flavors
+  const nespItems = data.items.filter((it) => it.podBrand === 'nespresso');
+  assert.equal(nespItems.length, 12);
+
+  const catMap = buildCategoryMap(data.categories);
+  const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
+  const f2130 = data.locations.find((l) => l.id === 'loc-21-2130');
+  const f27 = data.locations.find((l) => l.id === 'loc-27');
+  assert.equal(flaviaItems.every((it) => isItemEnabledOnLocation(f2140, it, catMap)), true);
+  assert.equal(nespItems.every((it) => isItemEnabledOnLocation(f27, it, catMap)), true);
+
+  // Floor 2130 snacks: rough levels (Full=1, Half=0.5 fine, Almost out=0.25 low, Out=0 out) + expiration dates
+  const kind = data.items.find((i) => i.id === 'item-snack-kind');
+  assert.equal(kind.trackMode, 'rough');
+  assert.equal(kind.tracksExpiration, true);
+
+  setLocationItemCount(data, f2130.id, kind.id, 0.5, now);
+  assert.equal(getItemStockStatus(getLocationItemEntry(f2130, kind), kind), 'ok');
+
+  setLocationItemCount(data, f2130.id, kind.id, 0.25, now);
+  assert.equal(getItemStockStatus(getLocationItemEntry(f2130, kind), kind), 'low');
+
+  addLocationExpiration(data, f2130.id, kind.id, '2026-12-10', 1, null, now);
+  const alerts = computeAlerts(data, now);
+  assert.equal(alerts.expired.length, 1);
+  assert.equal(alerts.low.length, 1);
+
+  // Setting snack Out clears its old expiration dates
+  setLocationItemCount(data, f2130.id, kind.id, 0, now);
+  assert.equal(f2130.expirations.filter((e) => e.itemId === kind.id).length, 0);
+  assert.equal(getItemStockStatus(getLocationItemEntry(f2130, kind), kind), 'out');
+
+  // Quick Log rough snack commands work cleanly
+  assert.equal(applyQuickLogCommand(data, 'pistachios almost out on 2130', now).ok, true);
+  assert.equal(f2130.inventory['item-snack-pistachios'].activeCount, 0.25);
 });
 
 test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps dates with Undo, Check all, Alert hierarchy, and milk priority override', () => {
@@ -1048,7 +1124,7 @@ test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps
     createdAt: wed.toISOString(),
   });
   const data = migrateData(v8);
-  assert.equal(data.dataVersion, 11);
+  assert.equal(data.dataVersion, 12);
   const f17 = data.locations.find((l) => l.id === 'loc-17');
   assert.equal(f17.cleanTimerMinutes, 0);
   assert.equal(f17.expirations[0].photoDataUrl, 'data:image/jpeg;base64,AAAA');

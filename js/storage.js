@@ -6,8 +6,10 @@ import {
   DEFAULT_LEVEL_TARGET,
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
+  FLAVIA_POD_ITEM_IDS,
   FLOOR_27_BACK_DISABLED_ITEM_IDS,
   FLOOR_27_FRONT_DISABLED_ITEM_IDS,
+  NESPRESSO_POD_ITEM_IDS,
   NIO_SUPPLY_ITEM_IDS,
   SNACK_ITEM_IDS,
   createInitialData,
@@ -663,7 +665,131 @@ function upgradeFromV10ToV11(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v11.
+ * Upgrades v11 data to v12:
+ * - Converts the 10 snacks to rough levels (Full / Half / Almost out / Out) with expiration dates.
+ * - Replaces generic Flavia/Nespresso placeholders with the 9 Flavia (3x3) and 12 Nespresso flavors.
+ * - Preserves all existing counts, milk dates, notes, reminders, contacts, and floor setups.
+ */
+function upgradeFromV11ToV12(input) {
+  const seedItems = createSeedItems();
+  const seedById = new Map(seedItems.map((it) => [it.id, it]));
+  const snackSet = new Set(SNACK_ITEM_IDS);
+
+  if (!Array.isArray(input.items)) input.items = [];
+  const nextItems = [];
+  let insertedFlavia = false;
+  let insertedNespresso = false;
+
+  for (const it of input.items) {
+    if (!it || typeof it !== 'object') continue;
+    if (it.id === 'item-flavia-packets') {
+      if (!insertedFlavia) {
+        insertedFlavia = true;
+        for (const fid of FLAVIA_POD_ITEM_IDS) {
+          if (seedById.has(fid) && !nextItems.some((x) => x.id === fid)) {
+            nextItems.push({ ...seedById.get(fid) });
+          }
+        }
+      }
+      continue;
+    }
+    if (it.id === 'item-nespresso-pods') {
+      if (!insertedNespresso) {
+        insertedNespresso = true;
+        for (const nid of NESPRESSO_POD_ITEM_IDS) {
+          if (seedById.has(nid) && !nextItems.some((x) => x.id === nid)) {
+            nextItems.push({ ...seedById.get(nid) });
+          }
+        }
+      }
+      continue;
+    }
+    if (snackSet.has(it.id)) {
+      nextItems.push({
+        ...it,
+        trackMode: 'rough',
+        allowHalfSteps: false,
+        tracksExpiration: true,
+        defaultTarget: 1,
+        defaultLowAt: 0.25,
+      });
+      continue;
+    }
+    nextItems.push(it);
+  }
+
+  for (const fid of FLAVIA_POD_ITEM_IDS) {
+    if (seedById.has(fid) && !nextItems.some((x) => x.id === fid)) {
+      nextItems.push({ ...seedById.get(fid) });
+    }
+  }
+  for (const nid of NESPRESSO_POD_ITEM_IDS) {
+    if (seedById.has(nid) && !nextItems.some((x) => x.id === nid)) {
+      nextItems.push({ ...seedById.get(nid) });
+    }
+  }
+  input.items = nextItems;
+
+  const expandPodIds = (ids) => {
+    if (!Array.isArray(ids)) return [];
+    const out = [];
+    for (const id of ids) {
+      if (id === 'item-flavia-packets') out.push(...FLAVIA_POD_ITEM_IDS);
+      else if (id === 'item-nespresso-pods') out.push(...NESPRESSO_POD_ITEM_IDS);
+      else out.push(id);
+    }
+    return Array.from(new Set(out));
+  };
+
+  if (Array.isArray(input.machineTypes)) {
+    for (const mt of input.machineTypes) {
+      if (!mt || typeof mt !== 'object') continue;
+      mt.defaultItemIds = expandPodIds(mt.defaultItemIds);
+      if (mt.id === 'mt-flavia') {
+        for (const fid of FLAVIA_POD_ITEM_IDS) {
+          if (!mt.defaultItemIds.includes(fid)) mt.defaultItemIds.push(fid);
+        }
+      } else if (mt.id === 'mt-nespresso') {
+        for (const nid of NESPRESSO_POD_ITEM_IDS) {
+          if (!mt.defaultItemIds.includes(nid)) mt.defaultItemIds.push(nid);
+        }
+      }
+    }
+  }
+
+  for (const loc of input.locations || []) {
+    if (Array.isArray(loc.machines)) {
+      for (const m of loc.machines) {
+        if (!m || typeof m !== 'object') continue;
+        m.usedItemIds = expandPodIds(m.usedItemIds);
+        if (m.typeId === 'mt-flavia') {
+          for (const fid of FLAVIA_POD_ITEM_IDS) {
+            if (!m.usedItemIds.includes(fid)) m.usedItemIds.push(fid);
+          }
+        } else if (m.typeId === 'mt-nespresso') {
+          for (const nid of NESPRESSO_POD_ITEM_IDS) {
+            if (!m.usedItemIds.includes(nid)) m.usedItemIds.push(nid);
+          }
+        }
+      }
+    }
+    loc.disabledItemIds = expandPodIds(loc.disabledItemIds);
+    loc.enabledItemIds = expandPodIds(loc.enabledItemIds);
+    if (loc.inventory && typeof loc.inventory === 'object') {
+      for (const snackId of SNACK_ITEM_IDS) {
+        const entry = loc.inventory[snackId];
+        if (!entry || typeof entry !== 'object') continue;
+        entry.activeTarget = 1;
+        entry.activeLowAt = 0.25;
+      }
+    }
+  }
+
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v12.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -703,6 +829,9 @@ export function migrateData(raw) {
   if (version < 11) {
     input = upgradeFromV10ToV11(input);
   }
+  if (version < 12) {
+    input = upgradeFromV11ToV12(input);
+  }
 
   const base = createInitialData();
 
@@ -737,7 +866,13 @@ export function migrateData(raw) {
     ? input.items
         .filter((it) => it && typeof it.id === 'string' && typeof it.name === 'string')
         .map((it) => {
-          const trackMode = it.trackMode === 'level' ? 'level' : 'count';
+          const trackMode =
+            it.trackMode === 'rough'
+              ? 'rough'
+              : it.trackMode === 'level'
+              ? 'level'
+              : 'count';
+          const isFractionMode = trackMode === 'level' || trackMode === 'rough';
           return {
             id: it.id,
             name: it.name.trim() || 'Item',
@@ -745,10 +880,12 @@ export function migrateData(raw) {
               typeof it.categoryId === 'string'
                 ? it.categoryId
                 : categories[0]?.id || 'cat-supplies',
+            podBrand:
+              it.podBrand === 'flavia' || it.podBrand === 'nespresso' ? it.podBrand : null,
             unit: typeof it.unit === 'string' ? it.unit.trim() : 'units',
             trackMode,
             allowHalfSteps: trackMode === 'count' && Boolean(it.allowHalfSteps),
-            tracksExpiration: Boolean(it.tracksExpiration),
+            tracksExpiration: Boolean(it.tracksExpiration) || trackMode === 'rough',
             requiresMachine: Boolean(it.requiresMachine),
             bringTiming: VALID_TIMINGS.has(it.bringTiming)
               ? it.bringTiming
@@ -757,12 +894,12 @@ export function migrateData(raw) {
               : 'finishing',
             defaultTarget: Number.isFinite(Number(it.defaultTarget))
               ? Math.max(0, Number(it.defaultTarget))
-              : trackMode === 'level'
+              : isFractionMode
               ? DEFAULT_LEVEL_TARGET
               : DEFAULT_TARGET_COUNT,
             defaultLowAt: Number.isFinite(Number(it.defaultLowAt))
               ? Math.max(0, Number(it.defaultLowAt))
-              : trackMode === 'level'
+              : isFractionMode
               ? DEFAULT_LEVEL_LOW
               : DEFAULT_LOW_LEVEL,
             isExample: Boolean(it.isExample),
@@ -887,7 +1024,7 @@ export function migrateData(raw) {
             for (const [itemId, entry] of Object.entries(loc.inventory)) {
               if (!entry || typeof entry !== 'object') continue;
               const itemDef = itemMap.get(itemId);
-              const isLevel = itemDef?.trackMode === 'level';
+              const isLevel = itemDef?.trackMode === 'level' || itemDef?.trackMode === 'rough';
               const allowHalf = Boolean(itemDef?.allowHalfSteps) && !isLevel;
 
               const activeCount = normalizeNullableNumber(

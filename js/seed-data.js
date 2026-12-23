@@ -19,9 +19,24 @@ export const URGENCY_LEVELS = [
   { id: 'wait', label: 'Can wait', shortLabel: 'Can wait', rank: 3, tone: 'blue' },
 ];
 
-export function isChecklistSupplyItem(item) {
-  return Boolean(item && !item.tracksExpiration);
+export function isRoughSnackItem(item) {
+  return Boolean(item && item.trackMode === 'rough');
 }
+
+export function isMilkItem(item) {
+  return Boolean(item && item.tracksExpiration && item.trackMode !== 'rough');
+}
+
+export function isChecklistSupplyItem(item) {
+  return Boolean(item && !item.tracksExpiration && item.trackMode !== 'rough');
+}
+
+export const ROUGH_LEVEL_STEPS = [
+  { value: 1, label: 'Full', shortLabel: 'Full', tone: 'green' },
+  { value: 0.5, label: 'Half', shortLabel: 'Half', tone: 'blue' },
+  { value: 0.25, label: 'Almost out', shortLabel: 'Almost', tone: 'low' },
+  { value: 0, label: 'Out', shortLabel: 'OUT', tone: 'plum' },
+];
 
 export const BRING_TIMINGS = [
   { id: 'morning', label: 'Morning (6:30 AM)' },
@@ -74,6 +89,36 @@ export const SNACK_ITEM_IDS = [
   'item-snack-rold-gold',
 ];
 
+export const FLAVIA_POD_ITEM_IDS = [
+  // Row 1 (left to right)
+  'item-flavia-peets-french-roast',
+  'item-flavia-alterra-colombia',
+  'item-flavia-starbucks-veranda',
+  // Row 2 (left to right)
+  'item-flavia-alterra-french-vanilla',
+  'item-flavia-lavazza-decaf',
+  'item-flavia-lavazza-mocha-latte',
+  // Row 3 (left to right)
+  'item-flavia-bright-chai-spice',
+  'item-flavia-bright-lemon',
+  'item-flavia-bright-english-breakfast',
+];
+
+export const NESPRESSO_POD_ITEM_IDS = [
+  'item-nesp-forte',
+  'item-nesp-brazil',
+  'item-nesp-finezzo',
+  'item-nesp-indonesia',
+  'item-nesp-vanilio',
+  'item-nesp-ristretto-intenso',
+  'item-nesp-decaffeinato',
+  'item-nesp-leggero',
+  'item-nesp-ristretto',
+  'item-nesp-caramelo',
+  'item-nesp-colombia',
+  'item-nesp-guatemala',
+];
+
 export const FLOOR_27_FRONT_DISABLED_ITEM_IDS = [
   'item-plates',
   'item-bowls',
@@ -93,13 +138,13 @@ export const FLOOR_27_FRONT_DISABLED_ITEM_IDS = [
   'item-chocolate',
   'item-seattles-best-decaf',
   'item-co2-tank',
-  'item-flavia-packets',
+  ...FLAVIA_POD_ITEM_IDS,
 ];
 
 export const FLOOR_27_BACK_DISABLED_ITEM_IDS = [
   'item-co2-tank',
-  'item-nespresso-pods',
-  'item-flavia-packets',
+  ...NESPRESSO_POD_ITEM_IDS,
+  ...FLAVIA_POD_ITEM_IDS,
   'item-powdered-milk',
   'item-french-vanilla',
   'item-chocolate',
@@ -114,12 +159,12 @@ export function createSeedMachineTypes() {
     {
       id: 'mt-nespresso',
       name: 'Nespresso',
-      defaultItemIds: ['item-nespresso-pods'],
+      defaultItemIds: [...NESPRESSO_POD_ITEM_IDS],
     },
     {
       id: 'mt-flavia',
       name: 'Flavia',
-      defaultItemIds: ['item-flavia-packets'],
+      defaultItemIds: [...FLAVIA_POD_ITEM_IDS],
     },
     {
       id: 'mt-nio',
@@ -394,11 +439,22 @@ export function createSeedItems() {
       isExample: false,
     },
 
-    // Pods (Finishing, Level)
-    {
-      id: 'item-nespresso-pods',
-      name: 'Nespresso Pods',
+    // Pods — Flavia 3x3 (fixed left-to-right shelf order)
+    ...[
+      ['item-flavia-peets-french-roast', "Peet's French Roast"],
+      ['item-flavia-alterra-colombia', 'Alterra Colombia'],
+      ['item-flavia-starbucks-veranda', 'Starbucks Veranda'],
+      ['item-flavia-alterra-french-vanilla', 'Alterra French Vanilla'],
+      ['item-flavia-lavazza-decaf', 'Lavazza Decaf'],
+      ['item-flavia-lavazza-mocha-latte', 'Lavazza Mocha Latte'],
+      ['item-flavia-bright-chai-spice', 'Bright Chai Spice'],
+      ['item-flavia-bright-lemon', 'Bright Lemon'],
+      ['item-flavia-bright-english-breakfast', 'Bright English Breakfast'],
+    ].map(([id, name]) => ({
+      id,
+      name,
       categoryId: 'cat-pods',
+      podBrand: 'flavia',
       unit: 'boxes',
       trackMode: 'level',
       allowHalfSteps: false,
@@ -408,11 +464,27 @@ export function createSeedItems() {
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
-    },
-    {
-      id: 'item-flavia-packets',
-      name: 'Flavia Packets',
+    })),
+
+    // Pods — Nespresso Professional (12 flavors, toggled per floor)
+    ...[
+      ['item-nesp-forte', 'Forte'],
+      ['item-nesp-brazil', 'Brazil'],
+      ['item-nesp-finezzo', 'Finezzo'],
+      ['item-nesp-indonesia', 'Indonesia'],
+      ['item-nesp-vanilio', 'Vanilio'],
+      ['item-nesp-ristretto-intenso', 'Ristretto Intenso'],
+      ['item-nesp-decaffeinato', 'Decaffeinato'],
+      ['item-nesp-leggero', 'Leggero'],
+      ['item-nesp-ristretto', 'Ristretto'],
+      ['item-nesp-caramelo', 'Caramelo'],
+      ['item-nesp-colombia', 'Colombia'],
+      ['item-nesp-guatemala', 'Guatemala'],
+    ].map(([id, name]) => ({
+      id,
+      name,
       categoryId: 'cat-pods',
+      podBrand: 'nespresso',
       unit: 'boxes',
       trackMode: 'level',
       allowHalfSteps: false,
@@ -422,7 +494,7 @@ export function createSeedItems() {
       defaultTarget: 1,
       defaultLowAt: 0.25,
       isExample: false,
-    },
+    })),
 
     // Sugar (Finishing)
     {
@@ -614,19 +686,19 @@ export function createSeedItems() {
       isExample: false,
     },
 
-    // Snacks (Finishing, checklist with product photos; enabled only on 2130 by default)
+    // Snacks (Finishing, rough count: Full / Half / Almost out / Out + expiration dates; enabled only on 2130 by default)
     {
       id: 'item-snack-beef-steak',
       name: 'Beef Steak',
       categoryId: 'cat-snacks',
       unit: 'packs',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -634,13 +706,13 @@ export function createSeedItems() {
       name: 'Blue Almond',
       categoryId: 'cat-snacks',
       unit: 'cans',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -648,13 +720,13 @@ export function createSeedItems() {
       name: 'belVita',
       categoryId: 'cat-snacks',
       unit: 'packs',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -662,13 +734,13 @@ export function createSeedItems() {
       name: 'Pistachios',
       categoryId: 'cat-snacks',
       unit: 'bags',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -676,13 +748,13 @@ export function createSeedItems() {
       name: 'Nutri-Grain',
       categoryId: 'cat-snacks',
       unit: 'bars',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -690,13 +762,13 @@ export function createSeedItems() {
       name: 'KIND Bar',
       categoryId: 'cat-snacks',
       unit: 'bars',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -704,13 +776,13 @@ export function createSeedItems() {
       name: "That's it. Bar",
       categoryId: 'cat-snacks',
       unit: 'bars',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -718,13 +790,13 @@ export function createSeedItems() {
       name: 'SkinnyPop',
       categoryId: 'cat-snacks',
       unit: 'bags',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -732,13 +804,13 @@ export function createSeedItems() {
       name: 'HIPPEAS',
       categoryId: 'cat-snacks',
       unit: 'bags',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
     {
@@ -746,13 +818,13 @@ export function createSeedItems() {
       name: 'Rold Gold',
       categoryId: 'cat-snacks',
       unit: 'bags',
-      trackMode: 'count',
+      trackMode: 'rough',
       allowHalfSteps: false,
-      tracksExpiration: false,
+      tracksExpiration: true,
       requiresMachine: false,
       bringTiming: 'finishing',
       defaultTarget: 1,
-      defaultLowAt: 0,
+      defaultLowAt: 0.25,
       isExample: false,
     },
   ];
@@ -862,7 +934,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Nespresso',
             typeId: 'mt-nespresso',
             confirmed: false,
-            usedItemIds: ['item-nespresso-pods'],
+            usedItemIds: [...NESPRESSO_POD_ITEM_IDS],
             tasks: [
               {
                 id: 'mach-27-1-clean',
@@ -920,7 +992,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Flavia',
             typeId: 'mt-flavia',
             confirmed: false,
-            usedItemIds: ['item-flavia-packets'],
+            usedItemIds: [...FLAVIA_POD_ITEM_IDS],
           }),
         ],
         notes: '',
@@ -934,7 +1006,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Flavia',
             typeId: 'mt-flavia',
             confirmed: false,
-            usedItemIds: ['item-flavia-packets'],
+            usedItemIds: [...FLAVIA_POD_ITEM_IDS],
           }),
         ],
         notes: '',
@@ -948,7 +1020,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Flavia',
             typeId: 'mt-flavia',
             confirmed: false,
-            usedItemIds: ['item-flavia-packets'],
+            usedItemIds: [...FLAVIA_POD_ITEM_IDS],
           }),
           createMachine({
             id: 'mach-2140-2',
@@ -971,7 +1043,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Nespresso',
             typeId: 'mt-nespresso',
             confirmed: false,
-            usedItemIds: ['item-nespresso-pods'],
+            usedItemIds: [...NESPRESSO_POD_ITEM_IDS],
           }),
           createMachine({
             id: 'mach-19-3',
@@ -994,7 +1066,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Flavia',
             typeId: 'mt-flavia',
             confirmed: false,
-            usedItemIds: ['item-flavia-packets'],
+            usedItemIds: [...FLAVIA_POD_ITEM_IDS],
           }),
         ],
         notes: '',
@@ -1010,7 +1082,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Flavia',
             typeId: 'mt-flavia',
             confirmed: false,
-            usedItemIds: ['item-flavia-packets'],
+            usedItemIds: [...FLAVIA_POD_ITEM_IDS],
           }),
         ],
         notes: '',
@@ -1032,7 +1104,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Flavia',
             typeId: 'mt-flavia',
             confirmed: false,
-            usedItemIds: ['item-flavia-packets'],
+            usedItemIds: [...FLAVIA_POD_ITEM_IDS],
           }),
         ],
         notes: '',
@@ -1054,7 +1126,7 @@ export function getStarterFloorPresets(locId) {
             name: 'Nespresso',
             typeId: 'mt-nespresso',
             confirmed: false,
-            usedItemIds: ['item-nespresso-pods'],
+            usedItemIds: [...NESPRESSO_POD_ITEM_IDS],
           }),
         ],
         notes: '',

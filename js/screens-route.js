@@ -63,7 +63,15 @@ import {
   unsnoozeLowAlert,
 } from './logic.js';
 import { getMilkGraphicHtml, getPodGraphicHtml, getSnackGraphicHtml, getSnackPhotoKey } from './milk-art.js';
-import { RUN_TYPES, URGENCY_LEVELS } from './seed-data.js';
+import {
+  FLAVIA_POD_ITEM_IDS,
+  NESPRESSO_POD_ITEM_IDS,
+  ROUGH_LEVEL_STEPS,
+  RUN_TYPES,
+  URGENCY_LEVELS,
+  isMilkItem,
+  isRoughSnackItem,
+} from './seed-data.js';
 import {
   confirmAction,
   escapeHtml,
@@ -349,20 +357,21 @@ function openAddMilkDateModal({
         .join('')
     : `<div class="small muted">No date saved yet</div>`;
 
+  const isSnack = isRoughSnackItem(item);
   openModal({
     title: replaceMode ? `Replace ${item.name} — ${formatLocationTitle(floor)}` : `${item.name} — Expiration Date`,
     bodyHtml: `
       <form id="milk-date-form" class="card-stack">
         <div class="current-date-box${hasExpired ? ' is-expired' : ''}">
           <div class="small muted" style="font-weight:600;text-transform:uppercase;font-size:0.72rem;letter-spacing:0.05em">
-            ${replaceMode ? 'Current date (will be replaced)' : 'Current milk date'}
+            ${replaceMode ? 'Current date (will be replaced)' : isSnack ? 'Current snack date' : 'Current milk date'}
           </div>
           ${currentDatesHtml}
         </div>
 
         <button type="button" class="scan-text-btn" id="md-scan-btn">
           ${ICONS.camera}
-          <span>Scan date from jug (iPhone Scan Text)</span>
+          <span>${isSnack ? 'Scan date from package (iPhone Scan Text)' : 'Scan date from jug (iPhone Scan Text)'}</span>
         </button>
         <div id="md-scan-hint" class="small muted" hidden>
           Tap inside the date box below, then tap the iPhone <strong>Scan Text</strong> icon on the keyboard or menu to read the printed date offline.
@@ -1028,6 +1037,324 @@ function openSupplyMenuModal({ state, floor, item, activeRun, commit, rerender }
   });
 }
 
+function getPodBrand(item) {
+  if (!item) return null;
+  if (item.podBrand === 'flavia' || item.podBrand === 'nespresso') return item.podBrand;
+  const id = String(item.id || '').toLowerCase();
+  const name = String(item.name || '').toLowerCase();
+  if (id.includes('flavia') || name.includes('flavia')) return 'flavia';
+  if (id.includes('nesp') || name.includes('nespresso')) return 'nespresso';
+  return null;
+}
+
+function openSnackMenuModal({ state, floor, item, activeRun, commit, rerender }) {
+  const expiringSoonDays = state.settings.expiringSoonDays;
+
+  const renderModalHtml = () => {
+    const now = new Date();
+    const entry = getLocationItemEntry(floor, item);
+    const status = getItemStockStatus(entry, item);
+    const curVal = entry.activeCount;
+    const itemExps = (floor.expirations || []).filter((exp) => exp.itemId === item.id);
+    const isFullyOut = isItemFullyOutOfStock(state, item.id);
+
+    const statusPill =
+      curVal === null
+        ? `<span class="pill pill-gray">Not counted</span>`
+        : curVal <= 0
+        ? `<span class="pill pill-plum">Out</span>`
+        : curVal <= 0.25
+        ? `<span class="pill pill-low">Almost out</span>`
+        : curVal < 1
+        ? `<span class="pill pill-wait">Half</span>`
+        : `<span class="pill pill-green">Full</span>`;
+
+    const expRowsHtml = itemExps.length
+      ? itemExps
+          .map((exp) => {
+            const expStatus = classifyExpiration(exp.date, expiringSoonDays, now);
+            let rowClass = 'milk-date-row';
+            if (expStatus?.status === 'expired') rowClass = 'milk-date-row is-expired';
+            else if (expStatus?.status === 'expiring_soon') rowClass = 'milk-date-row is-soon';
+            return `
+              <div class="${rowClass}">
+                <div style="min-width:0;flex:1">
+                  <div style="font-weight:700;font-size:0.93rem">${escapeHtml(formatLocalDate(exp.date))}</div>
+                  <div class="small muted">${escapeHtml(expStatus ? expStatus.label : '')}</div>
+                </div>
+                <button type="button" class="date-del-x" data-sn-del-exp="${escapeHtml(exp.id)}" aria-label="Delete ${escapeHtml(item.name)} date">×</button>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div class="small muted">No expiration dates saved yet.</div>`;
+
+    const priorityChipsHtml =
+      status === 'out' || status === 'low'
+        ? `
+          <div class="field">
+            <div class="field-label">Alert priority</div>
+            <div class="pick-row">
+              <button type="button" class="pick-pill${entry.milkAlertPriority === 'now' ? ' is-active' : ''}" data-sn-prio="now">Needed now</button>
+              <button type="button" class="pick-pill${entry.milkAlertPriority === 'next' ? ' is-active' : ''}" data-sn-prio="next">Next run</button>
+              <button type="button" class="pick-pill${entry.milkAlertPriority === 'wait' ? ' is-active' : ''}" data-sn-prio="wait">Can wait</button>
+              ${entry.milkAlertPriority ? `<button type="button" class="pick-pill" data-sn-prio="">Default</button>` : ''}
+            </div>
+          </div>
+        `
+        : '';
+
+    return `
+      <div class="card-stack">
+        <div style="display:flex;align-items:center;gap:12px">
+          ${getSnackGraphicHtml(item, 56)}
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:700;font-size:1.08rem">${escapeHtml(item.name)}</div>
+            <div class="small muted">Rough count &amp; expiration date</div>
+          </div>
+          ${statusPill}
+        </div>
+
+        <div class="rough-level-grid" role="group" aria-label="Rough snack level">
+          ${ROUGH_LEVEL_STEPS.map(
+            (step) => `
+              <button
+                type="button"
+                class="rough-level-btn tone-${step.tone}${curVal !== null && Math.abs(curVal - step.value) < 0.02 ? ' is-active' : ''}"
+                data-sn-level="${step.value}"
+              >${escapeHtml(step.label)}</button>
+            `
+          ).join('')}
+        </div>
+
+        ${priorityChipsHtml}
+
+        ${
+          isFullyOut
+            ? `
+              <div class="banner banner-plum" style="padding:10px 12px">
+                <div class="small" style="font-weight:700">Fully out of stock everywhere</div>
+                <button type="button" class="btn btn-secondary btn-compact" id="sn-toggle-fully-out">Mark Back in Stock</button>
+              </div>
+            `
+            : `
+              <button type="button" class="priority-choice-btn tone-plum" id="sn-toggle-fully-out">
+                <span>Out of stock everywhere</span>
+                <span class="small">All floors</span>
+              </button>
+            `
+        }
+
+        <div class="milk-dates-strip">
+          <div class="milk-dates-head">
+            <span class="small" style="font-weight:600">Expiration Dates</span>
+            <button type="button" class="date-add-btn" id="sn-add-date">+ Add date</button>
+          </div>
+          ${expRowsHtml}
+        </div>
+
+        <div class="btn-row" style="padding-top:4px">
+          <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="sn-reset">Reset</button>
+          <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="sn-hide">Hide Here</button>
+          <button type="button" class="btn btn-primary btn-compact" style="flex:1" id="sn-done">Done</button>
+        </div>
+      </div>
+    `;
+  };
+
+  openModal({
+    title: `${item.name} — ${formatLocationTitle(floor)}`,
+    bodyHtml: renderModalHtml(),
+    onMount(modalRoot, close) {
+      const bindBody = () => {
+        modalRoot.querySelectorAll('[data-sn-level]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const val = Number(btn.dataset.snLevel);
+            const prevSlot = { ...getLocationItemEntry(floor, item) };
+            const prevLastCheckedAt = floor.lastCheckedAt;
+            const removedExps =
+              val === 0
+                ? (floor.expirations || []).filter((e) => e.itemId === item.id).map((e) => ({ ...e }))
+                : [];
+            setLocationItemCount(state, floor.id, item.id, val, new Date());
+            touchFloorInProgress(state, floor.id, activeRun, new Date());
+            await commit();
+            rerender();
+            modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+            bindBody();
+
+            if (val === 0 && removedExps.length) {
+              showToastWithAction(
+                `Marked Out — cleared ${removedExps.length} old ${removedExps.length === 1 ? 'date' : 'dates'}`,
+                'Undo',
+                async () => {
+                  undoBatchAction(state, {
+                    kind: 'inventory',
+                    locationId: floor.id,
+                    itemId: item.id,
+                    prevSlot,
+                    prevLastCheckedAt,
+                    removedExpirations: removedExps,
+                  });
+                  await commit();
+                  rerender();
+                  if (document.body.contains(modalRoot)) {
+                    modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+                    bindBody();
+                  }
+                  showToast('Undone');
+                }
+              );
+            } else {
+              showToast(`${item.name}: ${formatAmount(val, 'rough')}`);
+            }
+          });
+        });
+
+        modalRoot.querySelectorAll('[data-sn-prio]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const p = btn.dataset.snPrio || null;
+            setMilkAlertPriority(state, floor.id, item.id, p, new Date());
+            await commit();
+            rerender();
+            modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+            bindBody();
+            showToast(p ? `Priority: ${getUrgencyMeta(p).label}` : 'Priority reset');
+          });
+        });
+
+        modalRoot.querySelector('#sn-toggle-fully-out')?.addEventListener('click', async () => {
+          const nextOut = !isItemFullyOutOfStock(state, item.id);
+          const { changed, undoSnapshot } = setItemFullyOutOfStock(state, item.id, nextOut);
+          if (!changed) return;
+          await commit();
+          rerender();
+          modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+          bindBody();
+          showToastWithAction(
+            nextOut ? `${item.name} marked out everywhere` : `${item.name} back in stock`,
+            'Undo',
+            async () => {
+              undoBatchAction(state, undoSnapshot);
+              await commit();
+              rerender();
+              if (document.body.contains(modalRoot)) {
+                modalRoot.querySelector('#modal-body').innerHTML = renderModalHtml();
+                bindBody();
+              }
+              showToast('Undone');
+            }
+          );
+        });
+
+        modalRoot.querySelector('#sn-add-date').addEventListener('click', () => {
+          close();
+          openAddMilkDateModal({
+            state,
+            floor,
+            item,
+            now: new Date(),
+            activeRun,
+            commit,
+            rerender,
+          });
+        });
+
+        modalRoot.querySelectorAll('[data-sn-del-exp]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const expId = btn.dataset.snDelExp;
+            const exp = floor.expirations.find((x) => x.id === expId);
+            const ok = await confirmAction({
+              title: 'Delete expiration date?',
+              message: `Remove ${item.name} date (${exp ? formatLocalDate(exp.date) : ''})?`,
+              confirmLabel: 'Delete Date',
+            });
+            if (!ok) return;
+            deleteLocationExpiration(state, floor.id, expId);
+            touchFloorInProgress(state, floor.id, activeRun, new Date());
+            await commit();
+            rerender();
+            showToast('Date deleted');
+          });
+        });
+
+        modalRoot.querySelector('#sn-reset').addEventListener('click', async () => {
+          setLocationItemCount(state, floor.id, item.id, null, new Date());
+          await commit();
+          close();
+          rerender();
+          showToast('Reset to not counted');
+        });
+
+        modalRoot.querySelector('#sn-hide').addEventListener('click', async () => {
+          if (!floor.disabledItemIds.includes(item.id)) {
+            floor.disabledItemIds.push(item.id);
+          }
+          floor.enabledItemIds = (floor.enabledItemIds || []).filter((id) => id !== item.id);
+          await commit();
+          close();
+          rerender();
+          showToast(`${item.name} hidden on this floor`);
+        });
+
+        modalRoot.querySelector('#sn-done').addEventListener('click', close);
+      };
+
+      bindBody();
+    },
+  });
+}
+
+function openManageFloorPodsModal({ state, floor, podBrand = 'nespresso', commit, rerender }) {
+  const brandLabel = podBrand === 'flavia' ? 'Flavia' : 'Nespresso';
+  const podItems = (state.items || []).filter((it) => getPodBrand(it) === podBrand);
+
+  const renderRows = () =>
+    podItems
+      .map((it) => {
+        const isOn = !(floor.disabledItemIds || []).includes(it.id);
+        return `
+          <label class="pod-manage-row${isOn ? ' is-on' : ''}">
+            ${getPodGraphicHtml(it, 42)}
+            <span style="flex:1;min-width:0;font-weight:650;font-size:0.94rem">${escapeHtml(it.name)}</span>
+            <input type="checkbox" class="switch-input" data-toggle-pod-id="${escapeHtml(it.id)}" ${isOn ? 'checked' : ''}>
+          </label>
+        `;
+      })
+      .join('');
+
+  openModal({
+    title: `${brandLabel} Flavors — ${formatLocationTitle(floor)}`,
+    bodyHtml: `
+      <div class="card-stack">
+        <div class="small muted">Switch ON only the ${escapeHtml(brandLabel)} flavors stocked on this floor right now.</div>
+        <div class="card-stack" id="pod-manage-list">${renderRows()}</div>
+        <button type="button" class="btn btn-primary btn-block" id="pod-manage-done">Done</button>
+      </div>
+    `,
+    onMount(modalRoot, close) {
+      modalRoot.querySelectorAll('[data-toggle-pod-id]').forEach((box) => {
+        box.addEventListener('change', async () => {
+          const id = box.dataset.togglePodId;
+          if (!Array.isArray(floor.disabledItemIds)) floor.disabledItemIds = [];
+          if (!Array.isArray(floor.enabledItemIds)) floor.enabledItemIds = [];
+          if (box.checked) {
+            floor.disabledItemIds = floor.disabledItemIds.filter((x) => x !== id);
+            if (!floor.enabledItemIds.includes(id)) floor.enabledItemIds.push(id);
+          } else {
+            if (!floor.disabledItemIds.includes(id)) floor.disabledItemIds.push(id);
+            floor.enabledItemIds = floor.enabledItemIds.filter((x) => x !== id);
+          }
+          box.closest('.pod-manage-row')?.classList.toggle('is-on', box.checked);
+          await commit();
+          rerender();
+        });
+      });
+      modalRoot.querySelector('#pod-manage-done').addEventListener('click', close);
+    },
+  });
+}
+
 function openAlertPriorityModal({ state, target, commit, rerender }) {
   const loc = state.locations.find((l) => l.id === target.locationId);
   if (!loc) return;
@@ -1499,9 +1826,9 @@ export function renderFloorDetailScreen({
     </div>
   `;
 
-  // 1) Milk Picture Grid + Check all
+  // 1) Milk Picture Grid + Check all (excludes rough snacks, which render in Snacks section)
   const milkInfos = enabledAll.filter((x) => {
-    if (!x.item.tracksExpiration) return false;
+    if (!isMilkItem(x.item)) return false;
     if (activeFilter === 'needs') return x.needsAttention;
     return true;
   });
@@ -1663,29 +1990,35 @@ export function renderFloorDetailScreen({
 
   for (const cat of state.categories) {
     const catItemsRaw = state.items.filter((item) => {
-      if (item.tracksExpiration) return false;
+      if (isMilkItem(item)) return false;
       const info = enabledById.get(item.id);
       return Boolean(info && item.categoryId === cat.id);
     });
-    if (catItemsRaw.length === 0) continue;
-
-    const isSpecialEspressoCat =
-      isEspressoOrPowderItem(catItemsRaw[0]) &&
-      (espressoSchedule === 'weekly' || (espressoSchedule === 'last_run' && activeRun === 'morning'));
-
-    if (isSpecialEspressoCat) {
-      const sortedSpecial = getSortedChecklistItems(floor, catItemsRaw, now);
-      for (const item of sortedSpecial) {
-        const info = enabledById.get(item.id);
-        espressoTotalCount += 1;
-        if (info.cStatus === 'ok' || info.cStatus === 'always_bring') espressoCheckedCount += 1;
-        else if (info.cStatus === null) espressoUncheckedIds.push(item.id);
-        if (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait') {
-          flaggedEspressoInfos.push(info);
-        }
-      }
-      deferredEspressoSections.push({ cat, items: sortedSpecial });
+    const isPodCategoryRow = cat.id === 'cat-pods' || cat.name.toLowerCase().includes('pod');
+    const hasNespressoMachine = (floor.machines || []).some((m) => m.typeId === 'mt-nespresso');
+    if (catItemsRaw.length === 0 && !(isPodCategoryRow && hasNespressoMachine && activeFilter === 'all')) {
       continue;
+    }
+
+    if (catItemsRaw.length > 0) {
+      const isSpecialEspressoCat =
+        isEspressoOrPowderItem(catItemsRaw[0]) &&
+        (espressoSchedule === 'weekly' || (espressoSchedule === 'last_run' && activeRun === 'morning'));
+
+      if (isSpecialEspressoCat) {
+        const sortedSpecial = getSortedChecklistItems(floor, catItemsRaw, now);
+        for (const item of sortedSpecial) {
+          const info = enabledById.get(item.id);
+          espressoTotalCount += 1;
+          if (info.cStatus === 'ok' || info.cStatus === 'always_bring') espressoCheckedCount += 1;
+          else if (info.cStatus === null) espressoUncheckedIds.push(item.id);
+          if (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait') {
+            flaggedEspressoInfos.push(info);
+          }
+        }
+        deferredEspressoSections.push({ cat, items: sortedSpecial });
+        continue;
+      }
     }
 
     const visibleCatItems = catItemsRaw.filter((item) => {
@@ -1693,36 +2026,72 @@ export function renderFloorDetailScreen({
       if (activeFilter === 'needs') return info.needsAttention;
       return true;
     });
-    if (visibleCatItems.length === 0) continue;
-
-    const sortedItems = getSortedChecklistItems(floor, visibleCatItems, now);
-    const uncheckedIds = sortedItems
-      .filter((item) => enabledById.get(item.id)?.cStatus === null)
-      .map((item) => item.id);
+    if (visibleCatItems.length === 0 && !(isPodCategoryRow && hasNespressoMachine && activeFilter === 'all')) {
+      continue;
+    }
 
     const isSnackCat =
       cat.id === 'cat-snacks' ||
-      (sortedItems.length > 0 && sortedItems.some((it) => Boolean(getSnackPhotoKey(it))));
-    const isPodCat =
-      cat.id === 'cat-pods' ||
-      cat.name.toLowerCase().includes('pod');
+      (visibleCatItems.length > 0 && visibleCatItems.some((it) => isRoughSnackItem(it) || Boolean(getSnackPhotoKey(it))));
 
-    if (isSnackCat || isPodCat) {
-      const gridTestId = isPodCat ? 'pods-grid-section' : 'snacks-grid-section';
+    if (isSnackCat) {
+      const uncountedIds = visibleCatItems
+        .filter((item) => {
+          const info = enabledById.get(item.id);
+          return isRoughSnackItem(item)
+            ? !info.entry.alwaysBring && info.entry.activeCount === null
+            : info.cStatus === null;
+        })
+        .map((item) => item.id);
+
       regularSections.push(`
-        <section class="card-stack" data-testid="${gridTestId}">
+        <section class="card-stack" data-testid="snacks-grid-section">
           <div class="section-header-row">
-            <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} (${sortedItems.length})</h3>
+            <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} (${visibleCatItems.length})</h3>
             ${
-              uncheckedIds.length > 0
-                ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncheckedIds.join(','))}" data-check-all-label="${escapeHtml(cat.name)}">Check all ✓</button>`
-                : `<span class="small muted">Checked</span>`
+              uncountedIds.length > 0
+                ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncountedIds.join(','))}" data-check-all-label="${escapeHtml(cat.name)}">Check all ✓</button>`
+                : `<span class="small muted">All counted</span>`
             }
           </div>
           <div class="snack-grid">
-            ${sortedItems
+            ${visibleCatItems
               .map((item) => {
-                const { cStatus } = enabledById.get(item.id);
+                const info = enabledById.get(item.id);
+                const graphic = getSnackGraphicHtml(item, 68);
+                if (isRoughSnackItem(item)) {
+                  const val = info.entry.activeCount;
+                  let tileCls = '';
+                  let badgeText = '—';
+                  if (val !== null) {
+                    if (val <= 0) { tileCls = 'is-out'; badgeText = 'OUT'; }
+                    else if (val <= 0.25) { tileCls = 'is-low'; badgeText = 'Almost'; }
+                    else if (val < 1) { tileCls = 'is-half'; badgeText = 'Half'; }
+                    else { tileCls = 'is-ok'; badgeText = 'Full'; }
+                  }
+                  const itemExps = (floor.expirations || []).filter((e) => e.itemId === item.id);
+                  let urgentExpBadge = '';
+                  for (const exp of itemExps) {
+                    const cls = classifyExpiration(exp.date, expiringSoonDays, now);
+                    if (!cls) continue;
+                    if (cls.status === 'expired') {
+                      urgentExpBadge = `<span class="milk-tile-exp is-expired">EXP</span>`;
+                      break;
+                    }
+                    if (cls.status === 'expiring_soon' && !urgentExpBadge) {
+                      urgentExpBadge = `<span class="milk-tile-exp">${cls.isWeekend ? 'WKND' : `${Math.max(0, cls.daysLeft)}d`}</span>`;
+                    }
+                  }
+                  return `
+                    <button type="button" class="snack-tile ${tileCls}" data-open-snack="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
+                      ${urgentExpBadge}
+                      <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
+                      ${graphic || `<span class="snack-tile-fallback">${escapeHtml(item.name)}</span>`}
+                      <span class="snack-tile-name">${escapeHtml(item.name)}</span>
+                    </button>
+                  `;
+                }
+                const { cStatus } = info;
                 const tileCls =
                   cStatus === 'now'
                     ? 'is-now'
@@ -1734,18 +2103,7 @@ export function renderFloorDetailScreen({
                     ? 'is-ok'
                     : '';
                 const badgeText =
-                  cStatus === 'now'
-                    ? 'NOW'
-                    : cStatus === 'next'
-                    ? 'Next'
-                    : cStatus === 'wait'
-                    ? 'Wait'
-                    : cStatus === 'ok'
-                    ? '✓'
-                    : '—';
-                const graphic = isPodCat
-                  ? getPodGraphicHtml(item, 64)
-                  : getSnackGraphicHtml(item, 68);
+                  cStatus === 'now' ? 'NOW' : cStatus === 'next' ? 'Next' : cStatus === 'wait' ? 'Wait' : cStatus === 'ok' ? '✓' : '—';
                 return `
                   <button type="button" class="snack-tile ${tileCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
                     <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
@@ -1758,7 +2116,121 @@ export function renderFloorDetailScreen({
           </div>
         </section>
       `);
+    } else if (isPodCategoryRow) {
+      const flaviaOrder = new Map(FLAVIA_POD_ITEM_IDS.map((id, idx) => [id, idx]));
+      const flaviaItems = visibleCatItems
+        .filter((it) => getPodBrand(it) === 'flavia')
+        .sort((a, b) => (flaviaOrder.get(a.id) ?? 99) - (flaviaOrder.get(b.id) ?? 99));
+      const nespOrder = new Map(NESPRESSO_POD_ITEM_IDS.map((id, idx) => [id, idx]));
+      const nespItems = visibleCatItems
+        .filter((it) => getPodBrand(it) === 'nespresso')
+        .sort((a, b) => (nespOrder.get(a.id) ?? 99) - (nespOrder.get(b.id) ?? 99));
+      const otherPodItems = visibleCatItems.filter((it) => !getPodBrand(it));
+
+      const renderPodGridTiles = (list) =>
+        list
+          .map((item) => {
+            const { cStatus } = enabledById.get(item.id);
+            const tileCls =
+              cStatus === 'now'
+                ? 'is-now'
+                : cStatus === 'next'
+                ? 'is-next'
+                : cStatus === 'wait'
+                ? 'is-wait'
+                : cStatus === 'ok'
+                ? 'is-ok'
+                : '';
+            const badgeText =
+              cStatus === 'now' ? 'NOW' : cStatus === 'next' ? 'Next' : cStatus === 'wait' ? 'Wait' : cStatus === 'ok' ? '✓' : '—';
+            const graphic = getPodGraphicHtml(item, 68);
+            return `
+              <button type="button" class="snack-tile ${tileCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
+                <span class="milk-tile-badge">${escapeHtml(badgeText)}</span>
+                ${graphic}
+                <span class="snack-tile-name">${escapeHtml(item.name)}</span>
+              </button>
+            `;
+          })
+          .join('');
+
+      const blocks = [];
+      if (flaviaItems.length > 0) {
+        const uncheckedFlavia = flaviaItems
+          .filter((item) => enabledById.get(item.id)?.cStatus === null)
+          .map((item) => item.id);
+        blocks.push(`
+          <div class="pod-brand-block" data-testid="flavia-pods-grid">
+            <div class="section-header-row">
+              <h3 class="section-heading" style="margin:0">Flavia Pods (${flaviaItems.length})</h3>
+              ${
+                uncheckedFlavia.length > 0
+                  ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncheckedFlavia.join(','))}" data-check-all-label="Flavia Pods">Check all ✓</button>`
+                  : `<span class="small muted">Checked</span>`
+              }
+            </div>
+            <div class="snack-grid">${renderPodGridTiles(flaviaItems)}</div>
+          </div>
+        `);
+      }
+
+      if (nespItems.length > 0 || (hasNespressoMachine && activeFilter === 'all')) {
+        const uncheckedNesp = nespItems
+          .filter((item) => enabledById.get(item.id)?.cStatus === null)
+          .map((item) => item.id);
+        blocks.push(`
+          <div class="pod-brand-block" data-testid="nespresso-pods-grid">
+            <div class="section-header-row">
+              <h3 class="section-heading" style="margin:0">Nespresso Pods (${nespItems.length})</h3>
+              <div style="display:flex;align-items:center;gap:6px">
+                <button type="button" class="date-add-btn" data-manage-pods="nespresso">Flavors</button>
+                ${
+                  uncheckedNesp.length > 0
+                    ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncheckedNesp.join(','))}" data-check-all-label="Nespresso Pods">Check all ✓</button>`
+                    : nespItems.length > 0
+                    ? `<span class="small muted">Checked</span>`
+                    : ''
+                }
+              </div>
+            </div>
+            ${
+              nespItems.length > 0
+                ? `<div class="snack-grid">${renderPodGridTiles(nespItems)}</div>`
+                : `<div class="small muted">No Nespresso flavors turned on here yet. Tap "Flavors" to choose which ones are stocked.</div>`
+            }
+          </div>
+        `);
+      }
+
+      if (otherPodItems.length > 0) {
+        const uncheckedOther = otherPodItems
+          .filter((item) => enabledById.get(item.id)?.cStatus === null)
+          .map((item) => item.id);
+        blocks.push(`
+          <div class="pod-brand-block">
+            <div class="section-header-row">
+              <h3 class="section-heading" style="margin:0">${escapeHtml(cat.name)} (${otherPodItems.length})</h3>
+              ${
+                uncheckedOther.length > 0
+                  ? `<button type="button" class="check-all-btn" data-check-all-items="${escapeHtml(uncheckedOther.join(','))}" data-check-all-label="${escapeHtml(cat.name)}">Check all ✓</button>`
+                  : `<span class="small muted">Checked</span>`
+              }
+            </div>
+            <div class="snack-grid">${renderPodGridTiles(otherPodItems)}</div>
+          </div>
+        `);
+      }
+
+      if (blocks.length > 0) {
+        regularSections.push(
+          `<section class="card-stack" data-testid="pods-grid-section">${blocks.join('')}</section>`
+        );
+      }
     } else {
+      const sortedItems = getSortedChecklistItems(floor, visibleCatItems, now);
+      const uncheckedIds = sortedItems
+        .filter((item) => enabledById.get(item.id)?.cStatus === null)
+        .map((item) => item.id);
       regularSections.push(`
         <section class="card-stack">
           <div class="section-header-row">
@@ -2082,7 +2554,11 @@ export function renderFloorDetailScreen({
         const autoItem = itemMap.get(openMilkItemId);
         if (autoItem) {
           setTimeout(() => {
-            openMilkMenuModal({ state, floor, item: autoItem, activeRun, commit, rerender });
+            if (isRoughSnackItem(autoItem)) {
+              openSnackMenuModal({ state, floor, item: autoItem, activeRun, commit, rerender });
+            } else {
+              openMilkMenuModal({ state, floor, item: autoItem, activeRun, commit, rerender });
+            }
           }, 0);
         }
       }
@@ -2145,6 +2621,27 @@ export function renderFloorDetailScreen({
           if (item) {
             openMilkMenuModal({ state, floor, item, activeRun, commit, rerender });
           }
+        });
+      });
+
+      root.querySelectorAll('[data-open-snack]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = itemMap.get(btn.dataset.openSnack);
+          if (item) {
+            openSnackMenuModal({ state, floor, item, activeRun, commit, rerender });
+          }
+        });
+      });
+
+      root.querySelectorAll('[data-manage-pods]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          openManageFloorPodsModal({
+            state,
+            floor,
+            podBrand: btn.dataset.managePods,
+            commit,
+            rerender,
+          });
         });
       });
 
@@ -2556,9 +3053,16 @@ export function renderAlertsScreen({
               const jumpAttr = row.milkItemId
                 ? `data-jump-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.milkItemId)}"`
                 : `data-jump-floor="${escapeHtml(row.locationId)}"`;
-              const hasActions = Boolean(row.replaceMilkId || row.priorityTargetId || row.photoTargetId);
+              const fulfillAttr = row.fulfillTargetId
+                ? `data-hold-fulfill="${escapeHtml(row.fulfillTargetId)}"`
+                : row.replaceMilkId
+                ? `data-hold-replace="${escapeHtml(row.locationId)}::${escapeHtml(row.replaceMilkId)}"`
+                : '';
+              const hasActions = Boolean(
+                row.fulfillTargetId || row.replaceMilkId || row.priorityTargetId || row.photoTargetId
+              );
               return `
-                <div class="alert-card-row">
+                <div class="alert-card-row" ${fulfillAttr}>
                   <button type="button" class="list-row-btn ${variantClass} ${stripeClass}" style="flex:1;min-width:0" ${jumpAttr}>
                     <div class="list-row-main">
                       <div class="list-row-title">${escapeHtml(row.title)}</div>
@@ -2572,6 +3076,8 @@ export function renderAlertsScreen({
                           ${
                             row.replaceMilkId
                               ? `<button type="button" class="btn btn-primary btn-compact alert-action-btn" data-replace-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.replaceMilkId)}">Replace</button>`
+                              : row.fulfillTargetId
+                              ? `<button type="button" class="btn btn-compact alert-action-btn alert-fulfill-btn" data-fulfill-alert="${escapeHtml(row.fulfillTargetId)}">${escapeHtml(row.fulfillLabel || '✓ Filled')}</button>`
                               : ''
                           }
                           ${
@@ -2598,20 +3104,26 @@ export function renderAlertsScreen({
 
     const mapChecklistOrRemEntry = (a, fallbackLabel) => {
       if (a.type === 'milk_priority') {
-        const tid = regTarget({
+        const isSnack = isRoughSnackItem(a.item);
+        const targetObj = {
           kind: 'milk',
           locationId: a.location.id,
           itemId: a.item.id,
           milkStatus: a.milkStatus,
           currentPriority: a.priority,
           title: a.item.name,
-        });
+        };
+        const tid = regTarget(targetObj);
         return {
           locationId: a.location.id,
           milkItemId: a.item.id,
-          replaceMilkId: a.item.id,
+          replaceMilkId: isSnack ? '' : a.item.id,
+          fulfillTargetId: tid,
+          fulfillLabel: '✓ Full',
           title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-          sub: `${a.milkStatus === 'out' ? 'Out of milk (0)' : `Low milk (${formatAmount(a.entry.activeCount, 'count')})`} • ${fallbackLabel}`,
+          sub: isSnack
+            ? `${a.milkStatus === 'out' ? 'Out' : 'Almost out'} • ${fallbackLabel}`
+            : `${a.milkStatus === 'out' ? 'Out of milk (0)' : `Low milk (${formatAmount(a.entry.activeCount, 'count')})`} • ${fallbackLabel}`,
           priorityTargetId: tid,
         };
       }
@@ -2625,6 +3137,8 @@ export function renderAlertsScreen({
         });
         return {
           locationId: a.location.id,
+          fulfillTargetId: tid,
+          fulfillLabel: '✓ Done',
           title: `${formatLocationTitle(a.location)} — ${a.reminder.text}`,
           sub: `Reminder • ${fallbackLabel}`,
           priorityTargetId: tid,
@@ -2639,6 +3153,8 @@ export function renderAlertsScreen({
       });
       return {
         locationId: a.location.id,
+        fulfillTargetId: tid,
+        fulfillLabel: '✓ Filled',
         title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
         sub: `Supply • ${fallbackLabel}`,
         priorityTargetId: tid,
@@ -2723,37 +3239,55 @@ export function renderAlertsScreen({
       mapChecklistOrRemEntry(a, 'Needed next run')
     );
 
-    const outHtml = renderGroup('Out of Milk', outList, 'banner-plum', 'status-stripe-plum', (a) => ({
-      locationId: a.location.id,
-      milkItemId: a.item.id,
-      replaceMilkId: a.item.id,
-      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-      sub: `Active: 0 / Target ${formatAmount(a.entry.activeTarget, 'count')} ${a.item.unit || ''}`.trim(),
-      priorityTargetId: regTarget({
+    const hasOutSnack = outList.some((a) => isRoughSnackItem(a.item));
+    const outHtml = renderGroup(hasOutSnack ? 'Out' : 'Out of Milk', outList, 'banner-plum', 'status-stripe-plum', (a) => {
+      const isSnack = isRoughSnackItem(a.item);
+      const tid = regTarget({
         kind: 'milk',
         locationId: a.location.id,
         itemId: a.item.id,
         milkStatus: 'out',
         currentPriority: a.entry.milkAlertPriority,
         title: a.item.name,
-      }),
-    }));
+      });
+      return {
+        locationId: a.location.id,
+        milkItemId: a.item.id,
+        replaceMilkId: isSnack ? '' : a.item.id,
+        fulfillTargetId: tid,
+        fulfillLabel: '✓ Full',
+        title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+        sub: isSnack
+          ? 'Snack • Out'
+          : `Active: 0 / Target ${formatAmount(a.entry.activeTarget, 'count')} ${a.item.unit || ''}`.trim(),
+        priorityTargetId: tid,
+      };
+    });
 
-    const lowHtml = renderGroup('Low Milk', lowList, 'banner-low', 'status-stripe-low', (a) => ({
-      locationId: a.location.id,
-      milkItemId: a.item.id,
-      replaceMilkId: a.item.id,
-      title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
-      sub: `${formatAmount(a.entry.activeCount, 'count')} / Target ${formatAmount(a.entry.activeTarget, 'count')}`,
-      priorityTargetId: regTarget({
+    const hasLowSnack = lowList.some((a) => isRoughSnackItem(a.item));
+    const lowHtml = renderGroup(hasLowSnack ? 'Low / Almost Out' : 'Low Milk', lowList, 'banner-low', 'status-stripe-low', (a) => {
+      const isSnack = isRoughSnackItem(a.item);
+      const tid = regTarget({
         kind: 'milk',
         locationId: a.location.id,
         itemId: a.item.id,
         milkStatus: 'low',
         currentPriority: a.entry.milkAlertPriority,
         title: a.item.name,
-      }),
-    }));
+      });
+      return {
+        locationId: a.location.id,
+        milkItemId: a.item.id,
+        replaceMilkId: isSnack ? '' : a.item.id,
+        fulfillTargetId: tid,
+        fulfillLabel: '✓ Full',
+        title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
+        sub: isSnack
+          ? 'Snack • Almost out'
+          : `${formatAmount(a.entry.activeCount, 'count')} / Target ${formatAmount(a.entry.activeTarget, 'count')}`,
+        priorityTargetId: tid,
+      };
+    });
 
     const waitHtml = renderGroup('Can Wait', waitList, 'banner-info', 'status-stripe-blue', (a) =>
       mapChecklistOrRemEntry(a, 'Can wait (moves up after 1 day)')
@@ -2789,10 +3323,11 @@ export function renderAlertsScreen({
     const fullyOutCardsHtml = fullyOutList.length
       ? fullyOutList
           .map((summary) => {
-            const isMilk = Boolean(summary.item.tracksExpiration);
+            const isMilk = isMilkItem(summary.item);
+            const isSnack = isRoughSnackItem(summary.item);
             const graphicHtml = isMilk
               ? getMilkGraphicHtml(summary.item, 36)
-              : getSnackPhotoKey(summary.item)
+              : isSnack || getSnackPhotoKey(summary.item)
               ? getSnackGraphicHtml(summary.item, 36)
               : '';
             const missingFiltered =
@@ -2805,9 +3340,10 @@ export function renderAlertsScreen({
                 <div class="fully-out-chips">
                   ${missingFiltered
                     .map((m) => {
-                      const jumpAttr = isMilk
-                        ? `data-jump-milk="${escapeHtml(m.location.id)}::${escapeHtml(summary.item.id)}"`
-                        : `data-jump-floor="${escapeHtml(m.location.id)}"`;
+                      const jumpAttr =
+                        isMilk || isSnack
+                          ? `data-jump-milk="${escapeHtml(m.location.id)}::${escapeHtml(summary.item.id)}"`
+                          : `data-jump-floor="${escapeHtml(m.location.id)}"`;
                       return `
                         <button type="button" class="fully-out-floor-chip tone-${escapeHtml(m.status)}" ${jumpAttr}>
                           <span>${escapeHtml(formatLocationTitle(m.location))}</span>
@@ -2953,6 +3489,150 @@ export function renderAlertsScreen({
             }
           });
         });
+        const fulfillTarget = async (target) => {
+          if (!target) return;
+          const loc = state.locations.find((l) => l.id === target.locationId);
+          if (!loc) return;
+          const nowClick = new Date();
+          let undoSnapshot = null;
+          let toastMsg = `${target.title} marked filled`;
+
+          if (target.kind === 'supply') {
+            const item = state.items.find((i) => i.id === target.itemId);
+            if (!item) return;
+            undoSnapshot = {
+              kind: 'inventory',
+              locationId: loc.id,
+              itemId: item.id,
+              prevSlot: { ...getLocationItemEntry(loc, item) },
+              prevLastCheckedAt: loc.lastCheckedAt,
+            };
+            setSupplyPriority(state, loc.id, item.id, 'ok', nowClick);
+            toastMsg = `${item.name} filled on ${loc.name}`;
+          } else if (target.kind === 'reminder') {
+            const rem = (loc.reminders || []).find((r) => r.id === target.reminderId);
+            if (!rem) return;
+            undoSnapshot = {
+              kind: 'multi_reminders',
+              locationId: loc.id,
+              prevStates: [{ id: rem.id, done: Boolean(rem.done), doneAt: rem.doneAt || null }],
+            };
+            rem.done = true;
+            rem.doneAt = nowClick.toISOString();
+            toastMsg = `Done: ${rem.text}`;
+          } else if (target.kind === 'milk') {
+            const item = state.items.find((i) => i.id === target.itemId);
+            if (!item) return;
+            undoSnapshot = {
+              kind: 'inventory',
+              locationId: loc.id,
+              itemId: item.id,
+              prevSlot: { ...getLocationItemEntry(loc, item) },
+              prevLastCheckedAt: loc.lastCheckedAt,
+            };
+            fillItemToTarget(state, loc.id, item.id, nowClick);
+            toastMsg = `${item.name} marked Full on ${loc.name}`;
+          }
+
+          await commit();
+          rerender();
+          showToastWithAction(toastMsg, 'Undo', async () => {
+            if (undoSnapshot && undoBatchAction(state, undoSnapshot)) {
+              await commit();
+              rerender();
+              showToast('Undone');
+            }
+          });
+        };
+
+        resultsEl.querySelectorAll('[data-fulfill-alert]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const target = priorityTargets.get(btn.dataset.fulfillAlert);
+            fulfillTarget(target);
+          });
+        });
+
+        // Press-and-hold (450ms) on any alert row fulfills it immediately (or opens Replace for expired/soon)
+        resultsEl.querySelectorAll('.alert-card-row[data-hold-fulfill], .alert-card-row[data-hold-replace]').forEach((rowEl) => {
+          let holdTimer = null;
+          let firedHold = false;
+          let startX = 0;
+          let startY = 0;
+
+          const cancelHold = () => {
+            if (holdTimer) {
+              clearTimeout(holdTimer);
+              holdTimer = null;
+            }
+            rowEl.classList.remove('is-holding');
+          };
+
+          const startHold = (e) => {
+            if (e.target.closest('.alert-row-actions')) return;
+            const pt = e.touches ? e.touches[0] : e;
+            startX = pt.clientX || 0;
+            startY = pt.clientY || 0;
+            firedHold = false;
+            rowEl.classList.add('is-holding');
+            holdTimer = setTimeout(() => {
+              holdTimer = null;
+              firedHold = true;
+              rowEl.classList.remove('is-holding');
+              if (navigator.vibrate) navigator.vibrate(15);
+              if (rowEl.dataset.holdFulfill) {
+                fulfillTarget(priorityTargets.get(rowEl.dataset.holdFulfill));
+              } else if (rowEl.dataset.holdReplace) {
+                const [locId, itemId] = rowEl.dataset.holdReplace.split('::');
+                const floor = state.locations.find((l) => l.id === locId);
+                const item = state.items.find((i) => i.id === itemId);
+                if (floor && item) {
+                  openAddMilkDateModal({
+                    state,
+                    floor,
+                    item,
+                    now: new Date(),
+                    activeRun,
+                    replaceMode: true,
+                    commit,
+                    rerender,
+                  });
+                }
+              }
+            }, 450);
+          };
+
+          const checkMove = (e) => {
+            if (!holdTimer) return;
+            const pt = e.touches ? e.touches[0] : e;
+            if (Math.abs((pt.clientX || 0) - startX) > 10 || Math.abs((pt.clientY || 0) - startY) > 10) {
+              cancelHold();
+            }
+          };
+
+          rowEl.addEventListener('touchstart', startHold, { passive: true });
+          rowEl.addEventListener('touchmove', checkMove, { passive: true });
+          rowEl.addEventListener('touchend', cancelHold, { passive: true });
+          rowEl.addEventListener('touchcancel', cancelHold, { passive: true });
+          rowEl.addEventListener('mousedown', startHold);
+          rowEl.addEventListener('mousemove', checkMove);
+          rowEl.addEventListener('mouseup', cancelHold);
+          rowEl.addEventListener('mouseleave', cancelHold);
+          rowEl.addEventListener(
+            'click',
+            (e) => {
+              if (firedHold) {
+                e.preventDefault();
+                e.stopPropagation();
+                firedHold = false;
+              }
+            },
+            true
+          );
+          rowEl.addEventListener('contextmenu', (e) => {
+            if (rowEl.classList.contains('is-holding') || firedHold) e.preventDefault();
+          });
+        });
+
         resultsEl.querySelectorAll('[data-change-priority]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const target = priorityTargets.get(btn.dataset.changePriority);

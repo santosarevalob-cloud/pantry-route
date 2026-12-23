@@ -24,8 +24,11 @@ import {
   DEFAULT_LOW_LEVEL,
   DEFAULT_TARGET_COUNT,
   LEVEL_STEPS,
+  ROUGH_LEVEL_STEPS,
   URGENCY_LEVELS,
   isChecklistSupplyItem,
+  isMilkItem,
+  isRoughSnackItem,
 } from './seed-data.js';
 
 export function generateId(prefix = 'id') {
@@ -84,6 +87,13 @@ export function formatAmount(value, trackMode = 'count') {
   if (value === null || value === undefined) return '—';
   const num = Number(value);
   if (!Number.isFinite(num)) return '—';
+
+  if (trackMode === 'rough') {
+    const numRounded = Math.round(num * 4) / 4;
+    const match = ROUGH_LEVEL_STEPS.find((s) => Math.abs(s.value - numRounded) < 0.02);
+    if (match) return match.label;
+    return num <= 0 ? 'Out' : num <= 0.25 ? 'Almost out' : num < 1 ? 'Half' : 'Full';
+  }
 
   if (trackMode === 'level') {
     const whole = Math.floor(num + 1e-6);
@@ -152,7 +162,7 @@ function normalizeNumericAmount(rawVal, { allowFraction = false, isLevel = false
  */
 export function getLocationItemEntry(location, item) {
   const raw = location?.inventory?.[item.id] || {};
-  const isLevel = item?.trackMode === 'level';
+  const isLevel = item?.trackMode === 'level' || item?.trackMode === 'rough';
   const allowHalf = Boolean(item?.allowHalfSteps) && !isLevel;
 
   const activeCount = normalizeNumericAmount(
@@ -377,7 +387,10 @@ export function getItemStockStatus(entry, item) {
   if (entry.alwaysBring) return 'always_bring';
   if (entry.activeCount === null) return 'uncounted';
   if (entry.activeCount === 0) return 'out';
-  const lowThreshold = item?.trackMode === 'level' ? Math.min(0.25, entry.activeLowAt) : entry.activeLowAt;
+  const lowThreshold =
+    item?.trackMode === 'level' || item?.trackMode === 'rough'
+      ? Math.min(0.25, entry.activeLowAt)
+      : entry.activeLowAt;
   if (entry.activeCount <= lowThreshold) return 'low';
   return 'ok';
 }
@@ -463,7 +476,7 @@ export function getFullyOutOfStockSummary(data, itemId, now = new Date()) {
       missingFloors.push({
         location,
         status: 'out',
-        reason: 'OUT (0)',
+        reason: isRoughSnackItem(item) ? 'Out' : 'OUT (0)',
         rank: 1,
         entry,
       });
@@ -471,7 +484,9 @@ export function getFullyOutOfStockSummary(data, itemId, now = new Date()) {
       missingFloors.push({
         location,
         status: 'low',
-        reason: `Low (${formatAmount(entry.activeCount, 'count')})`,
+        reason: isRoughSnackItem(item)
+          ? 'Almost out'
+          : `Low (${formatAmount(entry.activeCount, 'count')})`,
         rank: 2,
         entry,
       });
@@ -1527,7 +1542,7 @@ export function setLocationItemCount(data, locationId, itemId, newCount, now = n
   if (!location || !item) return false;
 
   const slot = ensureInventorySlot(location, item);
-  const isLevel = item.trackMode === 'level';
+  const isLevel = item.trackMode === 'level' || item.trackMode === 'rough';
   const allowHalf = Boolean(item.allowHalfSteps) && !isLevel;
 
   if (newCount === null || newCount === undefined || newCount === '') {
@@ -1603,7 +1618,7 @@ export function setLocationReserveCount(data, locationId, itemId, newCount, now 
   if (!location || !item) return false;
 
   const slot = ensureInventorySlot(location, item);
-  const isLevel = item.trackMode === 'level';
+  const isLevel = item.trackMode === 'level' || item.trackMode === 'rough';
   const allowHalf = Boolean(item.allowHalfSteps) && !isLevel;
 
   slot.reserveEnabled = true;
@@ -2108,7 +2123,7 @@ export function getFloorFinishCheck(data, locationId, now = new Date(), activeRu
     totalCountable += 1;
     if (entry.activeCount === null) uncountedCount += 1;
 
-    if (item.tracksExpiration) {
+    if (isMilkItem(item)) {
       totalMilks += 1;
       if (entry.activeCount !== null) countedMilks += 1;
     }
@@ -2890,7 +2905,8 @@ function processSingleQuickClause(
     const inheritedOut = !hasOwnIntent && contextAction?.kind === 'out';
     const inheritedToss = !hasOwnIntent && contextAction?.kind === 'toss';
     const isNeedPhrase = hasOwnNeedPhrase || inheritedNeed;
-    const effectiveOut = isOutPhrase || inheritedOut;
+    const isAlmostOutPhrase = /\balmost\s+out\b/.test(normLower);
+    const effectiveOut = (isOutPhrase && !isAlmostOutPhrase) || inheritedOut;
     const effectiveToss = isTossVerb || inheritedToss;
 
     if (isChecklistSupplyItem(item)) {
@@ -3039,6 +3055,19 @@ function processSingleQuickClause(
     }
 
     if (isNeedPhrase && !expDateHit && fullness === null) {
+      if (isRoughSnackItem(item)) {
+        const wantAlmostOut = /\b(?:almost\s+out|low)\b/.test(normLower);
+        const wantHalf = /\bhalf\b/.test(normLower);
+        const targetVal = wantAlmostOut ? 0.25 : wantHalf ? 0.5 : 0.25;
+        setLocationItemCount(data, location.id, item.id, targetVal, now);
+        return {
+          ok: true,
+          location,
+          actionContext: { kind: 'need', priority: 'next' },
+          reply: `Updated ${locTitle} • ${item.name} (${formatAmount(targetVal, 'rough')})`,
+          undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        };
+      }
       const targetVal = explicitQty !== null ? explicitQty : 0.5;
       setLocationItemCount(data, location.id, item.id, targetVal, now);
       return {
@@ -3051,7 +3080,14 @@ function processSingleQuickClause(
     }
 
     let nextCount = slotBefore.activeCount;
-    if (explicitQty !== null) {
+    if (isRoughSnackItem(item)) {
+      if (/\balmost\s+out\b/.test(normLower)) nextCount = 0.25;
+      else if (/\bhalf(?:\s+full)?\b/.test(normLower) || fullness === '1/2') nextCount = 0.5;
+      else if (fullness === '1/4') nextCount = 0.25;
+      else if (fullness === 'Full' || fullness === '3/4' || isReplaceVerb) nextCount = 1;
+      else if (effectiveOut) nextCount = 0;
+      else nextCount = slotBefore.activeCount !== null ? slotBefore.activeCount : 1;
+    } else if (explicitQty !== null) {
       nextCount =
         effectiveAdd && slotBefore.activeCount !== null
           ? Math.round((slotBefore.activeCount + explicitQty) * 10) / 10
@@ -3094,7 +3130,13 @@ function processSingleQuickClause(
     }
 
     const updatedStatus = getItemStockStatus(ensureInventorySlot(location, item), item);
-    const statusLabel = updatedStatus === 'low' ? 'Low' : updatedStatus === 'out' ? 'OUT' : 'Fine';
+    const statusLabel = isRoughSnackItem(item)
+      ? formatAmount(nextCount, 'rough')
+      : updatedStatus === 'low'
+      ? 'Low'
+      : updatedStatus === 'out'
+      ? 'OUT'
+      : 'Fine';
     const actionWord = expDateHit ? 'Logged' : effectiveAdd ? 'Added to' : isReplaceVerb ? 'Replaced' : 'Updated';
     const expSummary = addedExp
       ? ` • Exp ${formatLocalDate(addedExp.date)}${addedExp.fullness ? ` (${addedExp.fullness})` : ''}`

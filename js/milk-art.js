@@ -88,14 +88,61 @@ export function getSnackGraphicHtml(item, size = 64) {
 }
 
 /**
- * Pod photo registry for Nespresso & Flavia flavors.
- * Add entries here when real flavor names & local PNGs are added under ./icons/pods/.
+ * Pod photo registry for Nespresso Professional (12) & Flavia (9) flavors.
+ * All images are bundled locally under ./icons/pods/ (100% offline).
  */
-const POD_PHOTO_MAP = {};
+const POD_PHOTO_MAP = {
+  // Flavia 3x3 left-to-right
+  'item-flavia-peets-french-roast': 'flavia-peets-french-roast',
+  'item-flavia-alterra-colombia': 'flavia-alterra-colombia',
+  'item-flavia-starbucks-veranda': 'flavia-starbucks-veranda',
+  'item-flavia-alterra-french-vanilla': 'flavia-alterra-french-vanilla',
+  'item-flavia-lavazza-decaf': 'flavia-lavazza-decaf',
+  'item-flavia-lavazza-mocha-latte': 'flavia-lavazza-mocha-latte',
+  'item-flavia-bright-chai-spice': 'flavia-bright-chai-spice',
+  'item-flavia-bright-lemon': 'flavia-bright-lemon',
+  'item-flavia-bright-english-breakfast': 'flavia-bright-english-breakfast',
+  // Nespresso Professional (12)
+  'item-nesp-forte': 'nespresso-forte',
+  'item-nesp-brazil': 'nespresso-brazil',
+  'item-nesp-finezzo': 'nespresso-finezzo',
+  'item-nesp-indonesia': 'nespresso-indonesia',
+  'item-nesp-vanilio': 'nespresso-vanilio',
+  'item-nesp-ristretto-intenso': 'nespresso-ristretto-intenso',
+  'item-nesp-decaffeinato': 'nespresso-decaffeinato',
+  'item-nesp-leggero': 'nespresso-leggero',
+  'item-nesp-ristretto': 'nespresso-ristretto',
+  'item-nesp-caramelo': 'nespresso-caramelo',
+  'item-nesp-colombia': 'nespresso-colombia',
+  'item-nesp-guatemala': 'nespresso-guatemala',
+};
 
 export function getPodPhotoKey(item) {
   if (!item) return null;
-  return POD_PHOTO_MAP[item.id] || null;
+  if (POD_PHOTO_MAP[item.id]) return POD_PHOTO_MAP[item.id];
+  const name = String(item.name || '').toLowerCase();
+  if (name.includes('french roast')) return 'flavia-peets-french-roast';
+  if (name.includes('alterra') && name.includes('colomb')) return 'flavia-alterra-colombia';
+  if (name.includes('veranda')) return 'flavia-starbucks-veranda';
+  if (name.includes('alterra') && name.includes('vanilla')) return 'flavia-alterra-french-vanilla';
+  if (name.includes('lavazza') && name.includes('decaf')) return 'flavia-lavazza-decaf';
+  if (name.includes('mocha')) return 'flavia-lavazza-mocha-latte';
+  if (name.includes('chai')) return 'flavia-bright-chai-spice';
+  if (name.includes('lemon')) return 'flavia-bright-lemon';
+  if (name.includes('english breakfast')) return 'flavia-bright-english-breakfast';
+  if (name.includes('ristretto intenso') || name.includes('ristreto intenso')) return 'nespresso-ristretto-intenso';
+  if (name.includes('ristretto') || name.includes('ristreto')) return 'nespresso-ristretto';
+  if (name.includes('forte')) return 'nespresso-forte';
+  if (name.includes('brazil')) return 'nespresso-brazil';
+  if (name.includes('finezzo')) return 'nespresso-finezzo';
+  if (name.includes('indonesia')) return 'nespresso-indonesia';
+  if (name.includes('vanil')) return 'nespresso-vanilio';
+  if (name.includes('decaff')) return 'nespresso-decaffeinato';
+  if (name.includes('leggero')) return 'nespresso-leggero';
+  if (name.includes('caramel')) return 'nespresso-caramelo';
+  if (name.includes('guatemala')) return 'nespresso-guatemala';
+  if (name.includes('colomb')) return 'nespresso-colombia';
+  return null;
 }
 
 export function getPodGraphicHtml(item, size = 64) {
