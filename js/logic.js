@@ -1767,11 +1767,19 @@ export function addLocationExpiration(
 }
 
 /**
- * Replaces a milk carton cleanly: removes all old expiration dates for this milk on this floor,
- * sets Active count to target (Full), clears snooze/priority overrides, saves the new expiration date,
- * and returns a full Undo snapshot.
+ * Replaces a single milk carton cleanly: removes ONLY the targeted expiration entry
+ * (by `expirationId`, or the soonest expiring entry if omitted), keeps sibling dates
+ * for the same milk untouched, ensures Active count is at least target (Full), clears
+ * snooze/priority overrides, saves the new expiration date, and returns a full Undo snapshot.
  */
-export function replaceMilkExpiration(data, locationId, itemId, newDateStr, now = new Date()) {
+export function replaceMilkExpiration(
+  data,
+  locationId,
+  itemId,
+  newDateStr,
+  now = new Date(),
+  { expirationId = null } = {}
+) {
   const location = data.locations.find((loc) => loc.id === locationId);
   const item = data.items.find((it) => it.id === itemId);
   if (!location || !item) return null;
@@ -1779,14 +1787,24 @@ export function replaceMilkExpiration(data, locationId, itemId, newDateStr, now 
 
   const prevSlot = { ...ensureInventorySlot(location, item) };
   const prevLastCheckedAt = location.lastCheckedAt;
-  const removedExpirations = (location.expirations || [])
+  const matchingExps = (location.expirations || [])
     .filter((exp) => exp.itemId === itemId)
-    .map((exp) => ({ ...exp }));
+    .sort((a, b) => a.date.localeCompare(b.date));
 
-  location.expirations = (location.expirations || []).filter((exp) => exp.itemId !== itemId);
+  let targetExp = null;
+  if (expirationId) {
+    targetExp = matchingExps.find((exp) => exp.id === expirationId) || null;
+  } else if (matchingExps.length > 0) {
+    targetExp = matchingExps[0];
+  }
+
+  const removedExpirations = targetExp ? [{ ...targetExp }] : [];
+  if (targetExp) {
+    location.expirations = (location.expirations || []).filter((exp) => exp.id !== targetExp.id);
+  }
 
   const slot = ensureInventorySlot(location, item);
-  slot.activeCount = Math.max(1, slot.activeTarget || 1);
+  slot.activeCount = Math.max(slot.activeCount || 0, slot.activeTarget || 1, 1);
   slot.alertSnoozedWorkday = null;
   slot.milkAlertPriority = null;
   slot.flaggedWorkday = null;
@@ -2344,6 +2362,30 @@ const QUICK_ITEM_SYNONYMS = {
   'item-seattles-best-decaf': ['seattles best decaf', 'seattle best', 'decaf coffee', 'ground decaf'],
   'item-nespresso-pods': ['nespresso pods', 'nespresso'],
   'item-flavia-packets': ['flavia packets', 'flavia pods', 'flavia'],
+  // Flavia pods (10 flavors)
+  'item-flavia-peets-french-roast': ['peets french roast', 'french roast', 'peets'],
+  'item-flavia-alterra-colombia': ['alterra colombia', 'flavia colombia', 'colombia'],
+  'item-flavia-starbucks-veranda': ['starbucks veranda', 'blonde veranda', 'veranda'],
+  'item-flavia-alterra-french-vanilla': ['alterra french vanilla', 'flavia french vanilla', 'alterra vanilla', 'french vanilla'],
+  'item-flavia-lavazza-decaf': ['lavazza decaf', 'flavia decaf', 'decaf pod', 'decaf pods'],
+  'item-flavia-lavazza-mocha-latte': ['lavazza mocha latte', 'lavazza mocha', 'mocha latte', 'mocha'],
+  'item-flavia-bright-chai-spice': ['bright chai spice', 'chai spice', 'chai tea', 'chai'],
+  'item-flavia-bright-lemon': ['bright lemon', 'lemon herbal', 'lemon tea', 'lemon'],
+  'item-flavia-bright-english-breakfast': ['bright english breakfast', 'english breakfast'],
+  'item-flavia-cocoa-bliss': ['cocoa bliss', 'coca bliss', 'flavia cocoa'],
+  // Nespresso pods (12 flavors)
+  'item-nesp-forte': ['nespresso forte', 'forte'],
+  'item-nesp-brazil': ['nespresso brazil', 'brazil'],
+  'item-nesp-finezzo': ['nespresso finezzo', 'finezzo'],
+  'item-nesp-indonesia': ['nespresso indonesia', 'indonesia'],
+  'item-nesp-vanilio': ['nespresso vanilio', 'nespresso vanillo', 'vanilio', 'vanillo'],
+  'item-nesp-ristretto-intenso': ['ristretto intenso', 'ristreto intenso', 'intenso'],
+  'item-nesp-decaffeinato': ['nespresso decaf', 'decaffeinato', 'decafinato'],
+  'item-nesp-leggero': ['nespresso leggero', 'leggero', 'legero'],
+  'item-nesp-ristretto': ['nespresso ristretto', 'ristretto', 'ristreto'],
+  'item-nesp-caramelo': ['nespresso caramelo', 'caramelo', 'caramel'],
+  'item-nesp-colombia': ['nespresso colombia', 'colombia'],
+  'item-nesp-guatemala': ['nespresso guatemala', 'guatemala'],
   'item-white-sugar': ['white sugar'],
   'item-splenda': ['splenda', 'yellow sugar'],
   'item-raw-sugar': ['raw sugar', 'sugar in the raw', 'brown sugar'],
@@ -2569,11 +2611,15 @@ function levenshteinDistance(a, b) {
   return prev[n];
 }
 
-function findItemInQuickText(items, rawText) {
+function findItemInQuickText(items, rawText, { preferredLocation = null, categoryMap = null } = {}) {
   const lower = normalizeDictationText(rawText);
   const candidates = [];
 
   for (const item of items || []) {
+    const enabledHere =
+      preferredLocation && categoryMap
+        ? isItemEnabledOnLocation(preferredLocation, item, categoryMap)
+        : false;
     const names = new Set();
     const itemNameLower = String(item.name || '').toLowerCase().replace(/['’]/g, '').trim();
     if (itemNameLower) names.add(itemNameLower);
@@ -2581,13 +2627,17 @@ function findItemInQuickText(items, rawText) {
     for (const a of aliases) names.add(a);
 
     for (const alias of names) {
-      candidates.push({ item, alias: alias.trim(), len: alias.trim().length });
+      candidates.push({ item, alias: alias.trim(), len: alias.trim().length, enabledHere });
     }
   }
 
-  candidates.sort((a, b) => b.len - a.len);
+  candidates.sort((a, b) => {
+    if (b.len !== a.len) return b.len - a.len;
+    if (a.enabledHere !== b.enabledHere) return a.enabledHere ? -1 : 1;
+    return 0;
+  });
 
-  // 1. Exact alias regex match (longest first)
+  // 1. Exact alias regex match (longest first; enabled items on current floor win ties)
   for (const cand of candidates) {
     const escaped = escapeRegExp(cand.alias);
     const re = new RegExp(`(?:^|[^a-z0-9%])${escaped}(?:$|[^a-z0-9%])`, 'i');
@@ -2611,6 +2661,7 @@ function findItemInQuickText(items, rawText) {
 
   let bestScore = Infinity;
   let bestMatch = null;
+  let bestEnabled = false;
   let tiedDifferentItem = false;
 
   for (const win of windows) {
@@ -2623,10 +2674,17 @@ function findItemInQuickText(items, rawText) {
         const rel = dist / cand.alias.length;
         if (rel < bestScore - 1e-6) {
           bestScore = rel;
+          bestEnabled = cand.enabledHere;
           bestMatch = { item: cand.item, matchedAlias: win, fuzzy: true, normalizedText: lower };
           tiedDifferentItem = false;
         } else if (Math.abs(rel - bestScore) < 1e-6 && bestMatch && bestMatch.item.id !== cand.item.id) {
-          tiedDifferentItem = true;
+          if (cand.enabledHere && !bestEnabled) {
+            bestEnabled = true;
+            bestMatch = { item: cand.item, matchedAlias: win, fuzzy: true, normalizedText: lower };
+            tiedDifferentItem = false;
+          } else if (cand.enabledHere === bestEnabled) {
+            tiedDifferentItem = true;
+          }
         }
       }
     }
@@ -2845,10 +2903,13 @@ function processSingleQuickClause(
   }
 
   // 4. Item match (Milks + Checklist supplies, including dictation fixes & safe fuzzy match)
-  const itemHit = findItemInQuickText(data.items, text);
+  const categoryMap = buildCategoryMap(data.categories);
+  const itemHit = findItemInQuickText(data.items, text, {
+    preferredLocation: location,
+    categoryMap,
+  });
   if (itemHit) {
     const { item, matchedAlias, normalizedText } = itemHit;
-    const categoryMap = buildCategoryMap(data.categories);
     if (!isItemEnabledOnLocation(location, item, categoryMap)) {
       return {
         ok: false,

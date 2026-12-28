@@ -1292,3 +1292,65 @@ test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps
   assert.equal(undoBatchAction(data, remRes.undoSnapshot), true);
   assert.equal(rem.done, false);
 });
+
+test('v3.4.1 fixes: Quick Log pod flavors ("14 needs veranda and lemon") and individual milk date replacement', () => {
+  const data = createInitialData();
+  const mon = new Date(2026, 11, 28, 9, 0, 0);
+  const f14 = data.locations.find((l) => l.id === 'loc-14');
+  const f27Front = data.locations.find((l) => l.id === 'loc-27');
+  const f27Back = data.locations.find((l) => l.id === 'loc-27-back');
+
+  // 1. "14 needs veranda and lemon" flags BOTH Starbucks Veranda and Bright Lemon on Floor 14 as next run
+  const q1 = applyQuickLogCommand(data, '14 needs veranda and lemon', mon);
+  assert.equal(q1.ok, true, q1.message);
+  assert.equal(f14.inventory['item-flavia-starbucks-veranda']?.checkStatus, 'next');
+  assert.equal(f14.inventory['item-flavia-bright-lemon']?.checkStatus, 'next');
+  assert.equal(undoBatchAction(data, q1.entry.undoSnapshot), true);
+  assert.equal(f14.inventory['item-flavia-starbucks-veranda']?.checkStatus ?? null, null);
+  assert.equal(f14.inventory['item-flavia-bright-lemon']?.checkStatus ?? null, null);
+
+  // Other Flavia / Nespresso short aliases + location-aware "colombia" disambiguation
+  const q2 = applyQuickLogCommand(data, '14 needs cocoa bliss and chai spice', mon);
+  assert.equal(q2.ok, true, q2.message);
+  assert.equal(f14.inventory['item-flavia-cocoa-bliss']?.checkStatus, 'next');
+  assert.equal(f14.inventory['item-flavia-bright-chai-spice']?.checkStatus, 'next');
+
+  const q3 = applyQuickLogCommand(data, '14 needs colombia', mon);
+  assert.equal(q3.ok, true, q3.message);
+  assert.equal(f14.inventory['item-flavia-alterra-colombia']?.checkStatus, 'next');
+
+  const q4 = applyQuickLogCommand(data, '27 front needs forte, caramelo and colombia', mon);
+  assert.equal(q4.ok, true, q4.message);
+  assert.equal(f27Front.inventory['item-nesp-forte']?.checkStatus, 'next');
+  assert.equal(f27Front.inventory['item-nesp-caramelo']?.checkStatus, 'next');
+  assert.equal(f27Front.inventory['item-nesp-colombia']?.checkStatus, 'next');
+
+  // 2. Two milks expiring tomorrow on Floor 27 - Back -> Replace ONE leaves the SECOND untouched (even if same date!)
+  setLocationItemCount(data, f27Back.id, 'item-whole-milk', 2, mon);
+  const exp1 = addLocationExpiration(data, f27Back.id, 'item-whole-milk', '2026-12-29', 1, 'Full', mon);
+  const exp2 = addLocationExpiration(data, f27Back.id, 'item-whole-milk', '2026-12-29', 1, 'Full', mon);
+  assert.notEqual(exp1.id, exp2.id);
+
+  const replOne = replaceMilkExpiration(data, f27Back.id, 'item-whole-milk', '2027-01-14', mon, {
+    expirationId: exp1.id,
+  });
+  assert.ok(replOne);
+  assert.equal(replOne.removedCount, 1);
+  assert.equal(f27Back.inventory['item-whole-milk'].activeCount, 2); // kept 2 jugs!
+  const remainingDates = f27Back.expirations
+    .filter((e) => e.itemId === 'item-whole-milk')
+    .sort((a, b) => a.date.localeCompare(b.date));
+  assert.equal(remainingDates.length, 2);
+  assert.deepEqual(
+    remainingDates.map((e) => e.date),
+    ['2026-12-29', '2027-01-14']
+  );
+  assert.equal(remainingDates[0].id, exp2.id);
+
+  // Undo restores the exact original pair
+  assert.equal(undoBatchAction(data, replOne.undoSnapshot), true);
+  const restored = f27Back.expirations.filter((e) => e.itemId === 'item-whole-milk');
+  assert.equal(restored.length, 2);
+  assert.ok(restored.some((e) => e.id === exp1.id && e.date === '2026-12-29'));
+  assert.ok(restored.some((e) => e.id === exp2.id && e.date === '2026-12-29'));
+});

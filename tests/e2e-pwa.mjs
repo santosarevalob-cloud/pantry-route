@@ -270,7 +270,15 @@ async function runTests() {
       'Service worker did not activate'
     );
 
-    // 1. Seed rich alerts including Cups on 17, White Sugar on 27 Front, Expired 2% on 16, Out Oat on 17, and Reminder on 28
+    // 1. Seed rich alerts including Cups on 17, White Sugar on 27 Front, Expired 2% on 16, Out Oat on 17,
+    //    AND test v3.4.1 Quick Log "14 needs veranda and lemon"!
+    await runQuickDock(cdp, '14 needs veranda and lemon');
+    await waitFor(() =>
+      cdp.eval(`(() => {
+        const txt = document.querySelector('[data-testid="quick-dock-reply"]')?.textContent || '';
+        return txt.includes('Starbucks Veranda') && txt.includes('Bright Lemon');
+      })()`)
+    );
     await runQuickDock(cdp, '2% milk 12/10 on floor 16');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Dec 10')`));
     await runQuickDock(cdp, 'cups needed now on floor 17');
@@ -280,6 +288,48 @@ async function runTests() {
     await runQuickDock(cdp, 'oat milk out on floor 17');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('OUT')`));
     await cdp.eval(`document.querySelector('#dock-dismiss-btn')?.click()`);
+    assert.equal(await cdp.eval(`document.body.innerText.includes('Floor 14 — Starbucks Veranda') && document.body.innerText.includes('Floor 14 — Bright Lemon')`), true);
+
+    // Test v3.4.1 individual milk date replacement: add 2 Whole milk dates expiring tomorrow on Floor 27 - Back
+    await cdp.eval(`window.location.hash = 'floor:loc-27-back'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"]') !== null`));
+    const addTomorrowMilkDate = async () => {
+      await cdp.eval(`document.querySelector('[data-open-milk="item-whole-milk"]').click()`);
+      await waitFor(() => cdp.eval(`document.querySelector('#mm-add-date') !== null`));
+      await cdp.eval(`document.querySelector('#mm-add-date').click()`);
+      await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
+      await cdp.eval(`(() => {
+        const d = new Date();
+        d.setDate(d.getDate() + 1);
+        const val = (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear();
+        document.querySelector('#md-date-input').value = val;
+        document.querySelector('#md-date-input').dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#milk-date-form button[type="submit"]').click();
+      })()`);
+      await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') === null`));
+    };
+    await addTomorrowMilkDate();
+    await addTomorrowMilkDate();
+    await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
+    await waitFor(() =>
+      cdp.eval(`Array.from(document.querySelectorAll('.alert-card-row')).filter(r => r.innerText.includes('Floor 27 - Back — Whole')).length === 2`)
+    );
+    await cdp.eval(`(() => {
+      const rows = Array.from(document.querySelectorAll('.alert-card-row')).filter(r => r.innerText.includes('Floor 27 - Back — Whole'));
+      rows[0].querySelector('[data-replace-milk]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
+    assert.equal(await cdp.eval(`document.querySelector('#modal-body').innerText.includes('1 other saved date stays unchanged.')`), true);
+    await cdp.eval(`(() => {
+      document.querySelector('#md-date-input').value = '01/20/2027';
+      document.querySelector('#md-date-input').dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#milk-date-form button[type="submit"]').click();
+    })()`);
+    await waitFor(() =>
+      cdp.eval(`Array.from(document.querySelectorAll('.alert-card-row')).filter(r => r.innerText.includes('Floor 27 - Back — Whole')).length === 1`),
+      4000,
+      'Replacing ONE of two expiring milk dates should leave the second date untouched!'
+    );
 
     // 2. Verify NO press-and-hold attributes exist & direct "✓ Filled" button works
     assert.equal(await cdp.eval(`document.querySelectorAll('[data-hold-fulfill],[data-hold-replace]').length`), 0);
@@ -394,29 +444,29 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Home Alerts 430x932 Dark');
     await saveScreenshot(cdp, '05-home-alerts-430-dark.png');
 
-    // 7. Screenshot Dark Mode Settings > Recent Changes (Undo) & update check 3.4.0 -> 3.4.1
+    // 7. Screenshot Dark Mode Settings > Recent Changes (Undo) & update check 3.4.1 -> 3.4.2
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.0'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.1'`));
     await checkLayoutNoClipping(cdp, 'Settings Undo 430x932 Dark');
     await saveScreenshot(cdp, '04-settings-undo-430-dark.png');
 
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.4.0';", "const APP_VERSION = '3.4.1';");
+    swText = swText.replace("const APP_VERSION = '3.4.1';", "const APP_VERSION = '3.4.2';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.4.0';", "export const APP_VERSION = '3.4.1';");
+    verText = verText.replace("export const APP_VERSION = '3.4.1';", "export const APP_VERSION = '3.4.2';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.2'`),
       12000,
-      'App did not update to Version 3.4.1'
+      'App did not update to Version 3.4.2'
     );
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
     await waitFor(() => cdp.eval(`document.body.innerText.includes('KIND Bar')`));
 
-    console.log('All v3.4.0 E2E checks passed (hold removed, Flavia 10 incl Cocoa Bliss loaded, Settings Recent Changes Undo restores alerts, 3.4.0 -> 3.4.1 update)!');
+    console.log('All v3.4.1 E2E checks passed (Quick Log veranda+lemon, individual milk date replace, Flavia 10 loaded, Undo restores alerts, 3.4.1 -> 3.4.2 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

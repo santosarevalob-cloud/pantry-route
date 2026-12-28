@@ -133,9 +133,9 @@ test('sw.js caches all app files on install, serves them offline, and cleans old
   await swV1.dispatchLifecycle('activate');
 
   const cacheNamesAfterV1 = await cachesMock.keys();
-  assert.deepEqual(cacheNamesAfterV1, ['pantry-route-cache-v3.4.0']);
+  assert.deepEqual(cacheNamesAfterV1, ['pantry-route-cache-v3.4.1']);
 
-  const cachedUrls = Array.from(cachesMock._store.get('pantry-route-cache-v3.4.0').keys());
+  const cachedUrls = Array.from(cachesMock._store.get('pantry-route-cache-v3.4.1').keys());
   assert.equal(cachedUrls.length, 58);
 
   // 2. Turn network completely OFF and request root, JS module, CSS, icon, milk photos, and deep navigation
@@ -186,13 +186,13 @@ test('sw.js caches all app files on install, serves them offline, and cleans old
   assert.equal(deepNavRes.status, 200);
   assert.ok((await deepNavRes.text()).includes('Pantry Route'));
 
-  // 3. Publish an update (v3.4.0 -> v3.4.1) online: new cache replaces old cache cleanly
+  // 3. Publish an update (v3.4.1 -> v3.4.2) online: new cache replaces old cache cleanly
   networkOnline = true;
-  const swCodeV2 = swCode.replace("const APP_VERSION = '3.4.0';", "const APP_VERSION = '3.4.1';");
+  const swCodeV2 = swCode.replace("const APP_VERSION = '3.4.1';", "const APP_VERSION = '3.4.2';");
   const swV2 = await loadServiceWorkerInstance(swCodeV2, { cachesMock, fetchImpl });
   await swV2.dispatchLifecycle('install');
   await swV2.dispatchLifecycle('activate');
 
-  assert.deepEqual(await cachesMock.keys(), ['pantry-route-cache-v3.4.1']);
-  assert.equal(cachesMock._store.get('pantry-route-cache-v3.4.1').size, 58);
+  assert.deepEqual(await cachesMock.keys(), ['pantry-route-cache-v3.4.2']);
+  assert.equal(cachesMock._store.get('pantry-route-cache-v3.4.2').size, 58);
 });

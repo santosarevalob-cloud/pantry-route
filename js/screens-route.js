@@ -339,11 +339,19 @@ function openAddMilkDateModal({
   now,
   activeRun = getDefaultRunId(now),
   replaceMode = false,
+  replaceExpirationId = null,
   commit,
   rerender,
 }) {
   const expiringSoonDays = state.settings.expiringSoonDays;
-  const currentExps = (floor.expirations || []).filter((e) => e.itemId === item.id);
+  const allItemExps = (floor.expirations || [])
+    .filter((e) => e.itemId === item.id)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const targetExp = replaceMode
+    ? (replaceExpirationId ? allItemExps.find((e) => e.id === replaceExpirationId) || null : allItemExps[0] || null)
+    : null;
+  const currentExps = replaceMode ? (targetExp ? [targetExp] : []) : allItemExps;
+  const otherSavedCount = replaceMode && targetExp ? allItemExps.filter((e) => e.id !== targetExp.id).length : 0;
   const hasExpired = currentExps.some(
     (e) => classifyExpiration(e.date, expiringSoonDays, now)?.status === 'expired'
   );
@@ -355,7 +363,10 @@ function openAddMilkDateModal({
           const extra = cls ? ` • ${cls.label}` : '';
           return `<div class="small" style="font-weight:600">${escapeHtml(formatLocalDate(exp.date) + extra)}</div>`;
         })
-        .join('')
+        .join('') +
+      (otherSavedCount > 0
+        ? `<div class="small muted">${otherSavedCount === 1 ? '1 other saved date stays unchanged.' : `${otherSavedCount} other saved dates stay unchanged.`}</div>`
+        : '')
     : `<div class="small muted">No date saved yet</div>`;
 
   const isSnack = isRoughSnackItem(item);
@@ -448,7 +459,9 @@ function openAddMilkDateModal({
           return;
         }
         if (replaceMode) {
-          const res = replaceMilkExpiration(state, floor.id, item.id, dateVal, new Date());
+          const res = replaceMilkExpiration(state, floor.id, item.id, dateVal, new Date(), {
+            expirationId: targetExp?.id || null,
+          });
           if (!res) {
             showToast('Please enter a valid expiration date');
             return;
@@ -3267,7 +3280,7 @@ export function renderAlertsScreen({
                         <div class="alert-row-actions">
                           ${
                             row.replaceMilkId
-                              ? `<button type="button" class="btn btn-primary btn-compact alert-action-btn" data-replace-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.replaceMilkId)}">Replace</button>`
+                              ? `<button type="button" class="btn btn-primary btn-compact alert-action-btn" data-replace-milk="${escapeHtml(row.locationId)}::${escapeHtml(row.replaceMilkId)}::${escapeHtml(row.replaceExpirationId || '')}">Replace</button>`
                               : row.fulfillTargetId
                               ? `<button type="button" class="btn btn-compact alert-action-btn alert-fulfill-btn" data-fulfill-alert="${escapeHtml(row.fulfillTargetId)}">${escapeHtml(row.fulfillLabel || '✓ Filled')}</button>`
                               : ''
@@ -3377,6 +3390,7 @@ export function renderAlertsScreen({
       locationId: a.location.id,
       milkItemId: a.source === 'shelf' ? a.item.id : '',
       replaceMilkId: a.source === 'shelf' ? a.item.id : '',
+      replaceExpirationId: a.source === 'shelf' ? a.expiration.id : '',
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
       sub: [
         formatLocalDate(a.expiration.date),
@@ -3408,6 +3422,7 @@ export function renderAlertsScreen({
         locationId: a.location.id,
         milkItemId: a.source === 'shelf' ? a.item.id : '',
         replaceMilkId: a.source === 'shelf' ? a.item.id : '',
+        replaceExpirationId: a.source === 'shelf' ? a.expiration.id : '',
         title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
         sub: [
           formatLocalDate(a.expiration.date),
@@ -3664,7 +3679,7 @@ export function renderAlertsScreen({
         });
         resultsEl.querySelectorAll('[data-replace-milk]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const [locId, itemId] = btn.dataset.replaceMilk.split('::');
+            const [locId, itemId, expId] = btn.dataset.replaceMilk.split('::');
             const floor = state.locations.find((l) => l.id === locId);
             const item = state.items.find((i) => i.id === itemId);
             if (floor && item) {
@@ -3675,6 +3690,7 @@ export function renderAlertsScreen({
                 now: new Date(),
                 activeRun,
                 replaceMode: true,
+                replaceExpirationId: expId || null,
                 commit,
                 rerender,
               });
