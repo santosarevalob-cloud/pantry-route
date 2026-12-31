@@ -1,12 +1,17 @@
 import { APP_VERSION, DATA_VERSION } from './version.js';
 import { formatLocalDateTime, getBackupReminderStatus } from './dates.js';
 import {
+  addNote,
   buildCategoryMap,
   clearActionHistory,
+  deleteNote,
   formatLocationTitle,
   generateId,
   isItemEnabledOnLocation,
+  recordActionHistory,
+  toggleNoteDone,
   undoHistoryEntry,
+  updateNoteText,
 } from './logic.js';
 import {
   BRING_TIMINGS,
@@ -38,20 +43,238 @@ function moveArrayItem(arr, index, delta) {
   return true;
 }
 
+let activeNotesFilter = 'all';
+
 /**
- * More Tab Hub (Contacts & Settings)
+ * Notes Screen: General notes + floor-tagged notes (added here or via chat box "note ...").
+ */
+export function renderNotesScreen({ state, now, navigate, commit, rerender }) {
+  if (!Array.isArray(state.notes)) state.notes = [];
+  const locMap = new Map((state.locations || []).map((l) => [l.id, l]));
+
+  const allNotes = state.notes;
+  const openNotes = allNotes.filter((n) => !n.done);
+  const doneNotes = allNotes.filter((n) => n.done);
+  const generalOpen = openNotes.filter((n) => !n.locationId);
+  const floorOpen = openNotes.filter((n) => Boolean(n.locationId));
+
+  let visible = openNotes;
+  if (activeNotesFilter === 'general') visible = generalOpen;
+  else if (activeNotesFilter === 'floor') visible = floorOpen;
+  else if (activeNotesFilter === 'done') visible = doneNotes;
+
+  const floorsWithNotes = (state.locations || []).filter((l) => typeof l.notes === 'string' && l.notes.trim());
+
+  const openNoteModal = (existing = null) => {
+    const optionsHtml = [
+      `<option value=""${!existing?.locationId ? ' selected' : ''}>General note (no floor)</option>`,
+      ...(state.locations || []).map(
+        (loc) =>
+          `<option value="${escapeHtml(loc.id)}"${existing?.locationId === loc.id ? ' selected' : ''}>${escapeHtml(formatLocationTitle(loc))}</option>`
+      ),
+    ].join('');
+
+    openModal({
+      title: existing ? 'Edit Note' : 'Add Note',
+      bodyHtml: `
+        <form id="note-form" class="card-stack">
+          <div class="field">
+            <label class="field-label" for="note-text-input">Note</label>
+            <textarea id="note-text-input" class="textarea" required placeholder="Write a note...">${escapeHtml(existing?.text || '')}</textarea>
+          </div>
+          <div class="field">
+            <label class="field-label" for="note-floor-select">Floor (optional)</label>
+            <select id="note-floor-select" class="select">${optionsHtml}</select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">${existing ? 'Save Note' : 'Add Note'}</button>
+        </form>
+      `,
+      onMount(modalRoot, close) {
+        modalRoot.querySelector('#note-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const textVal = modalRoot.querySelector('#note-text-input').value.trim();
+          const locId = modalRoot.querySelector('#note-floor-select').value || null;
+          if (!textVal) return;
+
+          if (existing) {
+            updateNoteText(state, existing.id, textVal, new Date());
+            existing.locationId = locId;
+            showToast('Note updated');
+          } else {
+            const added = addNote(state, textVal, { locationId: locId }, new Date());
+            if (added) {
+              recordActionHistory(
+                state,
+                `Added note: ${added.text.slice(0, 40)}`,
+                { kind: 'note_add', noteId: added.id },
+                new Date()
+              );
+            }
+            showToast('Note saved');
+          }
+          await commit();
+          close();
+          rerender();
+        });
+      },
+    });
+  };
+
+  const pillBtn = (id, label, count) => `
+    <button type="button" class="alert-filter-pill${activeNotesFilter === id ? ' is-active' : ''}" data-notes-filter="${id}">
+      ${escapeHtml(label)} (${count})
+    </button>
+  `;
+
+  const notesListHtml = visible.length
+    ? visible
+        .map((n) => {
+          const loc = n.locationId ? locMap.get(n.locationId) : null;
+          const timeText = formatLocalDateTime(n.updatedAt || n.createdAt, now);
+          return `
+            <div class="note-row${n.done ? ' is-done' : ''}" data-note-id="${escapeHtml(n.id)}">
+              <button type="button" class="supply-check-tap" data-toggle-note="${escapeHtml(n.id)}" aria-label="${n.done ? 'Reopen note' : 'Mark note done'}">
+                <span class="supply-circle" style="${n.done ? 'background:var(--green);border-color:var(--green);color:var(--accent-text)' : ''}">${n.done ? '✓' : ''}</span>
+              </button>
+              <button type="button" class="note-main-btn" data-edit-note="${escapeHtml(n.id)}">
+                <span class="note-text">${escapeHtml(n.text)}</span>
+                <span class="small muted">
+                  ${loc ? `<strong style="color:var(--text)">${escapeHtml(formatLocationTitle(loc))}</strong> • ` : 'General • '}${escapeHtml(timeText)}
+                </span>
+              </button>
+              <button type="button" class="date-del-x" data-del-note="${escapeHtml(n.id)}" aria-label="Delete note">×</button>
+            </div>
+          `;
+        })
+        .join('')
+    : `
+      <div class="card card-stack">
+        <div style="font-weight:700">${
+          activeNotesFilter === 'done' ? 'No done notes yet' : 'No notes yet'
+        }</div>
+        <div class="small muted">Tap <strong>+ Add Note</strong> above, or type <strong>note ...</strong> in the chat box anytime (with or without a floor number).</div>
+      </div>
+    `;
+
+  const floorNotesCardHtml =
+    activeNotesFilter !== 'done' && floorsWithNotes.length
+      ? `
+        <section class="card card-stack">
+          <h3 class="section-heading" style="margin:0">Saved Floor Info Notes</h3>
+          ${floorsWithNotes
+            .map(
+              (loc) => `
+                <button type="button" class="list-row-btn" data-jump-floor-note="${escapeHtml(loc.id)}">
+                  <div class="list-row-main">
+                    <div class="list-row-title">${escapeHtml(formatLocationTitle(loc))}</div>
+                    <div class="small muted">${escapeHtml(loc.notes.trim())}</div>
+                  </div>
+                  <span aria-hidden="true" style="font-size:1.25rem;color:var(--text-muted)">›</span>
+                </button>
+              `
+            )
+            .join('')}
+        </section>
+      `
+      : '';
+
+  return {
+    title: 'Notes',
+    subtitle: `${openNotes.length} open${doneNotes.length ? ` • ${doneNotes.length} done` : ''}`,
+    html: `
+      <button type="button" class="btn btn-primary btn-block" id="btn-add-note">+ Add Note</button>
+      <div class="alert-filter-pills" role="tablist" aria-label="Filter notes">
+        ${pillBtn('all', 'Open', openNotes.length)}
+        ${pillBtn('general', 'General', generalOpen.length)}
+        ${pillBtn('floor', 'Floors', floorOpen.length)}
+        ${pillBtn('done', 'Done', doneNotes.length)}
+      </div>
+      <div class="card-stack" data-testid="notes-list">${notesListHtml}</div>
+      ${floorNotesCardHtml}
+    `,
+    bind(root) {
+      root.querySelector('#btn-add-note').addEventListener('click', () => openNoteModal(null));
+      root.querySelectorAll('[data-notes-filter]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeNotesFilter = btn.dataset.notesFilter;
+          rerender();
+        });
+      });
+      root.querySelectorAll('[data-toggle-note]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const note = state.notes.find((n) => n.id === btn.dataset.toggleNote);
+          if (!note) return;
+          const prevDone = Boolean(note.done);
+          const prevDoneAt = note.doneAt || null;
+          toggleNoteDone(state, note.id, new Date());
+          recordActionHistory(
+            state,
+            `${note.done ? 'Completed' : 'Reopened'} note: ${note.text.slice(0, 36)}`,
+            { kind: 'note_toggle', noteId: note.id, prevDone, prevDoneAt },
+            new Date()
+          );
+          await commit();
+          rerender();
+        });
+      });
+      root.querySelectorAll('[data-edit-note]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const note = state.notes.find((n) => n.id === btn.dataset.editNote);
+          if (note) openNoteModal(note);
+        });
+      });
+      root.querySelectorAll('[data-del-note]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const note = state.notes.find((n) => n.id === btn.dataset.delNote);
+          if (!note) return;
+          const ok = await confirmAction({
+            title: 'Delete note?',
+            message: `Remove "${note.text}"?`,
+            confirmLabel: 'Delete Note',
+          });
+          if (!ok) return;
+          const snapshot = { kind: 'note_delete', note: { ...note } };
+          deleteNote(state, note.id);
+          recordActionHistory(state, `Deleted note: ${note.text.slice(0, 36)}`, snapshot, new Date());
+          await commit();
+          showToast('Note deleted');
+          rerender();
+        });
+      });
+      root.querySelectorAll('[data-jump-floor-note]').forEach((btn) => {
+        btn.addEventListener('click', () => navigate(`floor:${btn.dataset.jumpFloorNote}`));
+      });
+    },
+  };
+}
+
+/**
+ * More Tab Hub (Notes, Contacts & Settings)
  */
 export function renderMoreScreen({ state, now, navigate }) {
   const lastBackupText = state.lastBackupAt
     ? formatLocalDateTime(state.lastBackupAt, now)
     : 'Never';
   const backupStatus = getBackupReminderStatus(state.lastBackupAt, state.createdAt, now, 7);
+  const openNoteCount = (state.notes || []).filter((n) => !n.done).length;
 
   return {
     title: 'More',
     subtitle: `Pantry Route v${APP_VERSION}`,
     html: `
       <div class="card-stack">
+        <button type="button" class="list-row-btn" id="more-go-notes">
+          <div class="list-row-main">
+            <div class="list-row-title">Notes</div>
+            <div class="small muted">${
+              openNoteCount
+                ? `${openNoteCount} open ${openNoteCount === 1 ? 'note' : 'notes'}`
+                : 'General & floor notes (also from chat box)'
+            }</div>
+          </div>
+          <span aria-hidden="true" style="font-size:1.3rem;font-weight:700;color:var(--text-muted)">›</span>
+        </button>
+
         <button type="button" class="list-row-btn" id="more-go-contacts">
           <div class="list-row-main">
             <div class="list-row-title">Contacts</div>
@@ -79,6 +302,7 @@ export function renderMoreScreen({ state, now, navigate }) {
       </div>
     `,
     bind(root) {
+      root.querySelector('#more-go-notes').addEventListener('click', () => navigate('notes'));
       root.querySelector('#more-go-contacts').addEventListener('click', () => navigate('contacts'));
       root.querySelector('#more-go-settings').addEventListener('click', () => navigate('settings'));
     },
@@ -325,6 +549,17 @@ export function renderSettingsScreen({
       </section>
 
       <section class="card card-stack">
+        <h3 class="section-heading" style="margin-top:0">Floor Screen</h3>
+        <label class="toggle-setting-row" for="toggle-minimal-floor">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:650;font-size:0.95rem">Minimal floor view (chat-first)</div>
+            <div class="small muted">Hides manual checkboxes for cups, sugar, supplies, powders, espresso, and tableware. Keeps Milk, Flavia/Nespresso pods, and 2130 Snacks.</div>
+          </div>
+          <input type="checkbox" id="toggle-minimal-floor" class="toggle-checkbox" ${state.settings.minimalFloorView ? 'checked' : ''}>
+        </label>
+      </section>
+
+      <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Alerts</h3>
 
         <div class="field">
@@ -359,6 +594,15 @@ export function renderSettingsScreen({
     bind(root) {
       root.querySelector('#btn-go-floors').addEventListener('click', () => navigate('settings-floors'));
       root.querySelector('#btn-go-items').addEventListener('click', () => navigate('settings-items'));
+      root.querySelector('#toggle-minimal-floor')?.addEventListener('change', async (e) => {
+        state.settings.minimalFloorView = Boolean(e.target.checked);
+        await commit();
+        showToast(
+          state.settings.minimalFloorView
+            ? 'Minimal floor view on'
+            : 'Full supply checkboxes restored'
+        );
+      });
       root.querySelector('#btn-backup-banner')?.addEventListener('click', () => {
         root.querySelector('#btn-backup-now')?.click();
       });

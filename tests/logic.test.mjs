@@ -9,6 +9,7 @@ import {
 import {
   addFloorReminder,
   addLocationExpiration,
+  addNote,
   applyQuickLogCommand,
   buildCategoryMap,
   checkAllCategoryItems,
@@ -16,6 +17,7 @@ import {
   computeAlerts,
   computeBringList,
   deleteFloorReminder,
+  deleteNote,
   fillAllLocationItemsToTarget,
   getFloorEspressoPowderSchedule,
   getFloorFinishCheck,
@@ -34,6 +36,7 @@ import {
   getUrgencyRank,
   isItemEnabledOnLocation,
   isItemFullyOutOfStock,
+  isVisualCheckMinimalItem,
   markAllRemindersDone,
   markBringLineDelivered,
   promoteAgedCanWaitItems,
@@ -53,12 +56,14 @@ import {
   toggleFloorReminderDone,
   toggleFruitCheck,
   toggleMorningClean,
+  toggleNoteDone,
   toggleSupplyChecked,
   undoBatchAction,
   undoBringLineDelivered,
   undoHistoryEntry,
   undoQuickLogEntry,
   unsnoozeLowAlert,
+  updateNoteText,
 } from '../js/logic.js';
 import {
   buildBackupPayload,
@@ -75,7 +80,7 @@ test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, 
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -215,7 +220,7 @@ test('v11 removes reserve tracking cleanly on upgrade while preserving active co
   addLocationExpiration(oldV10, f27Old.id, 'item-whole-milk', '2026-12-20', 1, 'Full', tue);
 
   const data = migrateData(oldV10);
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
   assert.equal(data.settings.alwaysShowFridayReserve, false);
   const f27 = data.locations.find((l) => l.name === '27 - Front');
   const whole = data.items.find((i) => i.name === 'Whole');
@@ -451,7 +456,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 13);
+  assert.equal(upgraded.dataVersion, 14);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -490,7 +495,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 13);
+  assert.equal(upgraded.dataVersion, 14);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -509,7 +514,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 13);
+  assert.equal(upgraded.dataVersion, 14);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -869,7 +874,7 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   setLocationItemCount(v6, f27v6.id, 'item-whole-milk', 0.5, tueMorning);
 
   const data = migrateData(v6);
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
 
   const catMap = buildCategoryMap(data.categories);
   const skim = data.items.find((i) => i.id === 'item-skim-milk');
@@ -944,7 +949,8 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f16, vanilla), vanilla, tueEvening, { location: f16 }), 'ok');
   assert.equal(getSupplyChecklistStatus(getLocationItemEntry(f16, vanilla), vanilla, sunAfter3, { location: f16 }), null);
 
-  // Floors 13 & 14 (Last run): Morning run ignores unchecked daily espresso/powders if not alwaysBring
+  // Floors 13 & 14 (Last run, tested in full checkbox mode): Morning run ignores unchecked daily espresso/powders
+  data.settings.minimalFloorView = false;
   f13.inventory['item-french-vanilla'].alwaysBring = false;
   for (const it of data.items) {
     if (!isItemEnabledOnLocation(f13, it, catMap)) continue;
@@ -980,7 +986,7 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   setLocationItemCount(v7, 'loc-27', 'item-whole-milk', 0.5, now);
 
   const data = migrateData(v7);
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
   const catMap = buildCategoryMap(data.categories);
 
   const front = data.locations.find((l) => l.id === 'loc-27');
@@ -1060,7 +1066,7 @@ test('v12 adds 9 Flavia (3x3) + 12 Nespresso flavors and upgrades 2130 snacks to
   f27Old.machines[0].usedItemIds = ['item-nespresso-pods'];
 
   const data = migrateData(v11);
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
 
   // Flavia 10 in exact shelf order (original 3x3 + Cocoa Bliss)
   const flaviaItems = data.items.filter((it) => it.podBrand === 'flavia');
@@ -1127,7 +1133,7 @@ test('v13 adds Cocoa Bliss on upgrade and records/undoes changes across Settings
   );
 
   const data = migrateData(v12);
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
   assert.ok(Array.isArray(data.actionHistory));
   const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
   const f27 = data.locations.find((l) => l.id === 'loc-27');
@@ -1203,7 +1209,7 @@ test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps
     createdAt: wed.toISOString(),
   });
   const data = migrateData(v8);
-  assert.equal(data.dataVersion, 13);
+  assert.equal(data.dataVersion, 14);
   const f17 = data.locations.find((l) => l.id === 'loc-17');
   assert.equal(f17.cleanTimerMinutes, 0);
   assert.equal(f17.expirations[0].photoDataUrl, 'data:image/jpeg;base64,AAAA');
@@ -1353,4 +1359,84 @@ test('v3.4.1 fixes: Quick Log pod flavors ("14 needs veranda and lemon") and ind
   assert.equal(restored.length, 2);
   assert.ok(restored.some((e) => e.id === exp1.id && e.date === '2026-12-29'));
   assert.ok(restored.some((e) => e.id === exp2.id && e.date === '2026-12-29'));
+});
+
+test('v3.5.0 (data v14): Notes + chat notes, "14 needs half" = OUT (0), Straws (2100 + global Quick Log), and minimal floor view', () => {
+  const now = localTime(2026, 12, 30, 10, 0);
+
+  // Upgrade v13 -> v14 adds Straws (only on 2100), notes[], and minimalFloorView: true
+  const v13 = createInitialData(now);
+  v13.dataVersion = 13;
+  v13.items = v13.items.filter((i) => i.id !== 'item-straws');
+  delete v13.notes;
+  delete v13.settings.minimalFloorView;
+  const data = migrateData(v13);
+  assert.equal(data.dataVersion, 14);
+  assert.equal(data.settings.minimalFloorView, true);
+  assert.deepEqual(data.notes, []);
+
+  const catMap = buildCategoryMap(data.categories);
+  const straws = data.items.find((i) => i.id === 'item-straws');
+  assert.ok(straws);
+  const f2100 = data.locations.find((l) => l.id === 'loc-21-2100');
+  const f14 = data.locations.find((l) => l.id === 'loc-14');
+  assert.equal(isItemEnabledOnLocation(f2100, straws, catMap), true);
+  assert.equal(isItemEnabledOnLocation(f14, straws, catMap), false);
+
+  // Straws works globally via Quick Log: turns it on for Floor 14 + flags it, and Undo reverses both!
+  const qStraws14 = applyQuickLogCommand(data, '14 needs straws', now);
+  assert.equal(qStraws14.ok, true, qStraws14.message);
+  assert.equal(isItemEnabledOnLocation(f14, straws, catMap), true);
+  assert.equal(f14.inventory['item-straws'].checkStatus, 'next');
+  assert.equal(undoQuickLogEntry(data, qStraws14.entry.id), true);
+  assert.equal(isItemEnabledOnLocation(f14, straws, catMap), false);
+  assert.equal(f14.inventory['item-straws'].checkStatus ?? null, null);
+
+  // 2100 needs straws flags directly
+  const qStraws2100 = applyQuickLogCommand(data, '2100 needs straws now', now);
+  assert.equal(qStraws2100.ok, true, qStraws2100.message);
+  assert.equal(f2100.inventory['item-straws'].checkStatus, 'now');
+
+  // "14 needs half" -> Half & Half = OUT (0), NOT 0.5!
+  const qHalf = applyQuickLogCommand(data, '14 needs half', now);
+  assert.equal(qHalf.ok, true, qHalf.message);
+  assert.equal(f14.inventory['item-half-and-half'].activeCount, 0);
+  // Explicitly saying "half full" or "low" STILL sets 0.5
+  const qHalfLow = applyQuickLogCommand(data, '14 half is half full', now);
+  assert.equal(qHalfLow.ok, true, qHalfLow.message);
+  assert.equal(f14.inventory['item-half-and-half'].activeCount, 0.5);
+
+  // Notes via chat box (general & floor-tagged) + Undo + CRUD
+  const qGenNote = applyQuickLogCommand(data, 'note buy more tape and labels', now);
+  assert.equal(qGenNote.ok, true, qGenNote.message);
+  assert.equal(data.notes.length, 1);
+  assert.equal(data.notes[0].locationId, null);
+  assert.equal(data.notes[0].text, 'buy more tape and labels');
+
+  const qFloorNote = applyQuickLogCommand(data, 'note 14 cabinet latch is loose', now);
+  assert.equal(qFloorNote.ok, true, qFloorNote.message);
+  assert.equal(data.notes.length, 2);
+  assert.equal(data.notes[0].locationId, f14.id);
+  assert.equal(data.notes[0].text, 'cabinet latch is loose');
+
+  assert.equal(undoQuickLogEntry(data, qFloorNote.entry.id), true);
+  assert.equal(data.notes.length, 1);
+
+  const manualNote = addNote(data, 'Check cart wheels', { locationId: null }, now);
+  assert.equal(updateNoteText(data, manualNote.id, 'Check front cart wheels', now), true);
+  assert.equal(toggleNoteDone(data, manualNote.id, now), true);
+  assert.equal(manualNote.done, true);
+  assert.equal(deleteNote(data, manualNote.id), true);
+
+  // Minimal floor view hides unflagged cups/sugar/supplies from finish warnings, keeps Milks & Pods!
+  assert.equal(isVisualCheckMinimalItem(data.items.find((i) => i.id === 'item-cups')), true);
+  assert.equal(isVisualCheckMinimalItem(data.items.find((i) => i.id === 'item-flavia-starbucks-veranda')), false);
+  const f14MilksAndPods = data.items.filter(
+    (it) => isItemEnabledOnLocation(f14, it, catMap) && !isVisualCheckMinimalItem(it)
+  );
+  for (const it of f14MilksAndPods) {
+    if (it.tracksExpiration) setLocationItemCount(data, f14.id, it.id, 1, now);
+    else toggleSupplyChecked(data, f14.id, it.id, now);
+  }
+  assert.equal(getFloorFinishCheck(data, f14.id, now, 'finishing').needsWarning, false);
 });

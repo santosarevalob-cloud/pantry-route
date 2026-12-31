@@ -600,6 +600,20 @@ export function createSeedItems() {
       defaultLowAt: 1,
       isExample: false,
     },
+    {
+      id: 'item-straws',
+      name: 'Straws',
+      categoryId: 'cat-supplies',
+      unit: 'boxes',
+      trackMode: 'count',
+      allowHalfSteps: false,
+      tracksExpiration: false,
+      requiresMachine: false,
+      bringTiming: 'finishing',
+      defaultTarget: 2,
+      defaultLowAt: 1,
+      isExample: false,
+    },
 
     // Tableware (Finishing, Level)
     {
@@ -1208,6 +1222,7 @@ export function createSeedLocations() {
       for (const snackId of SNACK_ITEM_IDS) disabledSet.add(snackId);
     }
     if (floor.id !== 'loc-21-2140') disabledSet.add('item-coconut-milk');
+    if (floor.id !== 'loc-21-2100') disabledSet.add('item-straws');
     return createLocation({
       ...floor,
       hasFruitCheck: false,
@@ -1230,6 +1245,7 @@ export function createInitialData(now = new Date()) {
       expiringSoonDays: 3,
       alwaysShowWeeklyClean: false,
       alwaysShowFridayReserve: false,
+      minimalFloorView: true,
     },
     machineTypes: createSeedMachineTypes(),
     categories: createSeedCategories(),
@@ -1240,6 +1256,7 @@ export function createInitialData(now = new Date()) {
     cleaning: {},
     bringPickedUp: {},
     contacts: [],
+    notes: [],
     quickLog: [],
     actionHistory: [],
     fullyOutOfStockItemIds: [],

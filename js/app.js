@@ -21,6 +21,7 @@ import {
   renderManageItemsScreen,
   renderManageMachineTypesScreen,
   renderMoreScreen,
+  renderNotesScreen,
   renderSettingsScreen,
 } from './screens-manage.js';
 import {
@@ -91,6 +92,7 @@ function getTabForRoute(route) {
   if (route === 'home' || route === 'alerts') return 'home';
   if (route === 'floors' || route.startsWith('floor:')) return 'floors';
   if (route === 'bring') return 'bring';
+  if (route === 'notes') return 'notes';
   if (
     route === 'more' ||
     route === 'contacts' ||
@@ -197,7 +199,7 @@ function renderQuickLogDock() {
 
   const placeholder = activeFloor
     ? `Quick log for ${activeFloor.name}…`
-    : 'e.g. replaced oat milk June 17 on 17';
+    : 'e.g. 14 needs half, or note buy tape';
 
   const alreadyOnTarget =
     quickDockFeedback?.locationId && activeFloorId === quickDockFeedback.locationId;
@@ -293,6 +295,7 @@ function renderBottomNav(now) {
     { id: 'home', label: 'Home', icon: ICONS.home, badge: alerts.totalCount, badgeKind: 'alert' },
     { id: 'floors', label: 'Floors', icon: ICONS.floors, badge: 0, badgeKind: '' },
     { id: 'bring', label: 'Bring', icon: ICONS.bring, badge: bring.remainingLines, badgeKind: 'accent' },
+    { id: 'notes', label: 'Notes', icon: ICONS.notes, badge: 0, badgeKind: '' },
     { id: 'more', label: 'More', icon: ICONS.more, badge: 0, badgeKind: '' },
   ];
 
@@ -369,6 +372,8 @@ function renderApp() {
     });
   } else if (currentRoute === 'bring') {
     screen = renderBringScreen(context);
+  } else if (currentRoute === 'notes') {
+    screen = renderNotesScreen(context);
   } else if (currentRoute === 'more') {
     screen = renderMoreScreen(context);
   } else if (currentRoute === 'contacts') {

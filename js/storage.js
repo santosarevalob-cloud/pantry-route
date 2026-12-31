@@ -840,7 +840,45 @@ function upgradeFromV12ToV13(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v13.
+ * Upgrades v13 data to v14:
+ * - Adds `Straws` (item-straws), enabled only on 21 - Room 2100 by default (auto-enables via Quick Log elsewhere).
+ * - Adds `notes` array for general & floor-tagged notes.
+ * - Turns on `settings.minimalFloorView` by default (chat-first view; reversible in Settings).
+ */
+function upgradeFromV13ToV14(input) {
+  const seedItems = createSeedItems();
+  const straws = seedItems.find((it) => it.id === 'item-straws');
+  if (!Array.isArray(input.items)) input.items = [];
+  if (straws && !input.items.some((it) => it.id === straws.id)) {
+    const sleevesIdx = input.items.findIndex((it) => it.id === 'item-sleeves');
+    if (sleevesIdx >= 0) input.items.splice(sleevesIdx + 1, 0, { ...straws });
+    else input.items.push({ ...straws });
+  }
+  for (const loc of input.locations || []) {
+    if (!Array.isArray(loc.disabledItemIds)) loc.disabledItemIds = [];
+    if (!Array.isArray(loc.enabledItemIds)) loc.enabledItemIds = [];
+    if (
+      loc.id !== 'loc-21-2100' &&
+      !loc.enabledItemIds.includes('item-straws') &&
+      !loc.disabledItemIds.includes('item-straws')
+    ) {
+      loc.disabledItemIds.push('item-straws');
+    }
+  }
+  if (!input.settings || typeof input.settings !== 'object') {
+    input.settings = {};
+  }
+  if (input.settings.minimalFloorView === undefined) {
+    input.settings.minimalFloorView = true;
+  }
+  if (!Array.isArray(input.notes)) {
+    input.notes = [];
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v14.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -885,6 +923,9 @@ export function migrateData(raw) {
   }
   if (version < 13) {
     input = upgradeFromV12ToV13(input);
+  }
+  if (version < 14) {
+    input = upgradeFromV13ToV14(input);
   }
 
   const base = createInitialData();
@@ -1213,6 +1254,20 @@ export function migrateData(raw) {
     }
   }
 
+  const notes = Array.isArray(input.notes)
+    ? input.notes
+        .filter((n) => n && typeof n.id === 'string' && typeof n.text === 'string' && n.text.trim())
+        .map((n) => ({
+          id: n.id,
+          text: n.text.trim(),
+          locationId: typeof n.locationId === 'string' && n.locationId ? n.locationId : null,
+          done: Boolean(n.done),
+          createdAt: typeof n.createdAt === 'string' ? n.createdAt : new Date().toISOString(),
+          updatedAt: typeof n.updatedAt === 'string' ? n.updatedAt : null,
+          doneAt: typeof n.doneAt === 'string' ? n.doneAt : null,
+        }))
+    : [];
+
   return {
     dataVersion: DATA_VERSION,
     createdAt: typeof input.createdAt === 'string' ? input.createdAt : base.createdAt,
@@ -1221,6 +1276,10 @@ export function migrateData(raw) {
       expiringSoonDays,
       alwaysShowWeeklyClean: Boolean(input.settings?.alwaysShowWeeklyClean),
       alwaysShowFridayReserve: Boolean(input.settings?.alwaysShowFridayReserve),
+      minimalFloorView:
+        input.settings?.minimalFloorView === undefined
+          ? true
+          : Boolean(input.settings.minimalFloorView),
     },
     machineTypes,
     categories,
@@ -1234,6 +1293,7 @@ export function migrateData(raw) {
     cleaning,
     bringPickedUp,
     contacts,
+    notes,
     quickLog: Array.isArray(input.quickLog) ? input.quickLog.slice(0, 12) : [],
     actionHistory: Array.isArray(input.actionHistory)
       ? input.actionHistory

@@ -42,6 +42,7 @@ import {
   isItemAlertSnoozed,
   isItemEnabledOnLocation,
   isItemFullyOutOfStock,
+  isVisualCheckMinimalItem,
   markAllRemindersDone,
   markBringLineDelivered,
   markLocationChecked,
@@ -84,6 +85,7 @@ import {
 
 const floorFilterById = new Map();
 const expandedEspressoFloorIds = new Set();
+const expandedSuppliesFloorIds = new Set();
 const bringFilterState = {
   includeOut: false,
   includeLow: false,
@@ -1777,10 +1779,13 @@ export function renderFloorsScreen({
     ? `<div class="workday-banner">After 3:00 PM • Ready for ${escapeHtml(formatWorkdayHeading(now))}</div>`
     : '';
 
+  const minimalView = Boolean(state.settings?.minimalFloorView);
   const rowsHtml = activeFloors.length
     ? activeFloors
         .map((loc, idx) => {
-          const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now, activeRun);
+          const summary = getLocationStatusSummary(loc, state.items, categoryMap, alerts, now, activeRun, {
+            minimalFloorView: minimalView,
+          });
           const runStatus = getFloorRunStatus(state, loc.id, activeRun, now);
           const stopNum = String(idx + 1).padStart(2, '0');
 
@@ -1906,8 +1911,11 @@ export function renderFloorDetailScreen({
 
   const categoryMap = buildCategoryMap(state.categories);
   const itemMap = buildItemMap(state.items);
+  const minimalView = Boolean(state.settings?.minimalFloorView);
   const alerts = computeAlerts(state, now);
-  const summary = getLocationStatusSummary(floor, state.items, categoryMap, alerts, now, activeRun);
+  const summary = getLocationStatusSummary(floor, state.items, categoryMap, alerts, now, activeRun, {
+    minimalFloorView: minimalView,
+  });
   const expiringSoonDays = state.settings.expiringSoonDays;
   const espressoSchedule = getFloorEspressoPowderSchedule(floor);
 
@@ -2084,7 +2092,14 @@ export function renderFloorDetailScreen({
     return true;
   });
 
-  const remindersSectionHtml = `
+  const remindersSectionHtml =
+    minimalView && sortedReminders.length === 0
+      ? `
+        <div class="minimal-reminder-bar" data-testid="floor-reminders">
+          <button type="button" class="date-add-btn" id="btn-add-reminder">+ Reminder</button>
+        </div>
+      `
+      : `
     <section class="card card-stack" data-testid="floor-reminders">
       <div class="section-header-row">
         <h3 class="section-heading" style="margin:0">Reminders &amp; Needed (${openReminders.length})</h3>
@@ -2162,6 +2177,9 @@ export function renderFloorDetailScreen({
       .join('');
 
   const regularSections = [];
+  const minimalFlaggedInfos = [];
+  const minimalManualGroups = [];
+  let minimalManualCount = 0;
   const deferredEspressoSections = [];
   const flaggedEspressoInfos = [];
   let espressoTotalCount = 0;
@@ -2177,6 +2195,27 @@ export function renderFloorDetailScreen({
     const isPodCategoryRow = cat.id === 'cat-pods' || cat.name.toLowerCase().includes('pod');
     const hasNespressoMachine = (floor.machines || []).some((m) => m.typeId === 'mt-nespresso');
     if (catItemsRaw.length === 0 && !(isPodCategoryRow && hasNespressoMachine && activeFilter === 'all')) {
+      continue;
+    }
+
+    const isSnackCatRaw =
+      cat.id === 'cat-snacks' ||
+      (catItemsRaw.length > 0 && catItemsRaw.some((it) => isRoughSnackItem(it) || Boolean(getSnackPhotoKey(it))));
+
+    // Minimal chat-first mode: skip manual checkboxes for Sugar, Supplies, Tableware, Powders, Espresso, Water, Tea, Straws
+    // Keep Milk, Flavia/Nespresso Pods, and 2130 Snacks intact! Show only flagged items directly.
+    if (minimalView && !isPodCategoryRow && !isSnackCatRaw && catItemsRaw.length > 0) {
+      for (const item of catItemsRaw) {
+        const info = enabledById.get(item.id);
+        if (!info || !isVisualCheckMinimalItem(item)) continue;
+        if (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait') {
+          minimalFlaggedInfos.push(info);
+        }
+      }
+      if (activeFilter === 'all') {
+        minimalManualGroups.push({ cat, items: getSortedChecklistItems(floor, catItemsRaw, now) });
+        minimalManualCount += catItemsRaw.length;
+      }
       continue;
     }
 
@@ -2501,7 +2540,80 @@ export function renderFloorDetailScreen({
     `;
   }
 
-  let categoriesHtml = regularSections.join('') + flaggedEspressoHtml + specialEspressoCardHtml;
+  let minimalSuppliesHtml = '';
+  if (minimalView && minimalFlaggedInfos.length > 0) {
+    const rankOrder = { now: 1, next: 2, wait: 3 };
+    minimalFlaggedInfos.sort((a, b) => (rankOrder[a.cStatus] || 9) - (rankOrder[b.cStatus] || 9));
+    minimalSuppliesHtml += `
+      <section class="card-stack" data-testid="flagged-supplies-section">
+        <h3 class="section-heading" style="margin:0">Needed Supplies (${minimalFlaggedInfos.length})</h3>
+        <div class="clean-list-card">
+          ${minimalFlaggedInfos
+            .map((info) => {
+              const rowCls =
+                info.cStatus === 'now' ? 'is-now' : info.cStatus === 'wait' ? 'is-wait' : 'is-next';
+              return `
+                <div class="supply-row ${rowCls}">
+                  <button type="button" class="supply-main-btn" data-open-supply="${escapeHtml(info.item.id)}">
+                    <span class="supply-name">${escapeHtml(info.item.name)}</span>
+                    ${supplyStatusBadgeHtml(info.cStatus, info.entry, false)}
+                  </button>
+                  <button type="button" class="btn btn-compact alert-fulfill-btn" data-quick-fill-supply="${escapeHtml(info.item.id)}">✓ Filled</button>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  if (minimalView && minimalManualCount > 0 && activeFilter === 'all') {
+    const isSuppliesExpanded = expandedSuppliesFloorIds.has(floor.id);
+    minimalSuppliesHtml += `
+      <section class="card card-stack manual-supplies-card" data-testid="manual-supplies-card">
+        <button type="button" class="manual-supplies-toggle" data-toggle-supplies-card="${escapeHtml(floor.id)}">
+          <span>
+            <strong>Manual supply list (${minimalManualCount})</strong>
+            <span class="small muted" style="display:block">Use chat box to flag cups, sugar, espresso &amp; more — or tap here</span>
+          </span>
+          <span class="btn btn-secondary btn-compact">${isSuppliesExpanded ? 'Hide' : 'Show'}</span>
+        </button>
+        ${
+          isSuppliesExpanded
+            ? `
+              <div class="espresso-schedule-body">
+                ${minimalManualGroups
+                  .map(
+                    ({ cat, items: grpItems }) => `
+                      <div class="card-stack">
+                        <div class="small muted" style="font-weight:600">${escapeHtml(cat.name)}</div>
+                        <div class="clean-list-card">${renderSupplyRowsHtml(grpItems, false)}</div>
+                      </div>
+                    `
+                  )
+                  .join('')}
+              </div>
+            `
+            : ''
+        }
+      </section>
+    `;
+  }
+
+  const floorOpenNotes = (state.notes || []).filter((n) => n.locationId === floor.id && !n.done);
+  const floorTaggedNotesHtml = floorOpenNotes.length
+    ? `
+      <div class="card-stack" style="gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+        <div class="small muted" style="font-weight:600">Saved Notes (${floorOpenNotes.length})</div>
+        ${floorOpenNotes
+          .map((n) => `<div class="small">• ${escapeHtml(n.text)}</div>`)
+          .join('')}
+      </div>
+    `
+    : '';
+
+  let categoriesHtml = regularSections.join('') + minimalSuppliesHtml + flaggedEspressoHtml + specialEspressoCardHtml;
   if (!milkGridSectionHtml && !categoriesHtml) {
     categoriesHtml =
       activeFilter === 'needs'
@@ -2542,9 +2654,13 @@ export function renderFloorDetailScreen({
       </div>
 
       <section class="card card-stack">
-        <label class="field-label" for="floor-notes-box">Floor Notes</label>
+        <div class="section-header-row" style="padding:0">
+          <label class="field-label" for="floor-notes-box" style="margin:0">Floor Notes</label>
+          <button type="button" class="btn btn-secondary btn-compact" id="btn-floor-open-notes">All Notes ›</button>
+        </div>
         <textarea id="floor-notes-box" class="textarea" placeholder="Add notes about keys, cabinet layout, or timing...">${escapeHtml(floor.notes)}</textarea>
         <div id="floor-notes-updated" class="small muted">${escapeHtml(notesLastEdited)}</div>
+        ${floorTaggedNotesHtml}
       </section>
     `,
     bind(root) {
@@ -2878,6 +2994,44 @@ export function renderFloorDetailScreen({
           rerender();
           window.scrollTo(0, scrollY);
         });
+      });
+
+      root.querySelectorAll('[data-toggle-supplies-card]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const scrollY = window.scrollY;
+          const id = btn.dataset.toggleSuppliesCard;
+          if (expandedSuppliesFloorIds.has(id)) expandedSuppliesFloorIds.delete(id);
+          else expandedSuppliesFloorIds.add(id);
+          rerender();
+          window.scrollTo(0, scrollY);
+        });
+      });
+
+      root.querySelectorAll('[data-quick-fill-supply]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const nowClick = new Date();
+          const item = itemMap.get(btn.dataset.quickFillSupply);
+          if (!item) return;
+          const prevSlot = { ...getLocationItemEntry(floor, item) };
+          const prevLastCheckedAt = floor.lastCheckedAt;
+          setSupplyPriority(state, floor.id, item.id, 'ok', nowClick);
+          recordActionHistory(
+            state,
+            `${floor.name} — Filled ${item.name}`,
+            { kind: 'inventory', locationId: floor.id, itemId: item.id, prevSlot, prevLastCheckedAt },
+            nowClick
+          );
+          touchFloorInProgress(state, floor.id, activeRun, nowClick);
+          await commit();
+          showToast(`${item.name} marked filled`);
+          rerender();
+          window.scrollTo(0, scrollY);
+        });
+      });
+
+      root.querySelector('#btn-floor-open-notes')?.addEventListener('click', () => {
+        navigate('notes');
       });
 
       root.querySelector('#btn-add-reminder')?.addEventListener('click', () => {

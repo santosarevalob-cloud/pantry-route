@@ -271,13 +271,35 @@ async function runTests() {
     );
 
     // 1. Seed rich alerts including Cups on 17, White Sugar on 27 Front, Expired 2% on 16, Out Oat on 17,
-    //    AND test v3.4.1 Quick Log "14 needs veranda and lemon"!
+    //    AND test v3.4.1/v3.5.0 Quick Log commands ("14 needs veranda and lemon", "14 needs half", "14 needs straws", notes!)
     await runQuickDock(cdp, '14 needs veranda and lemon');
     await waitFor(() =>
       cdp.eval(`(() => {
         const txt = document.querySelector('[data-testid="quick-dock-reply"]')?.textContent || '';
         return txt.includes('Starbucks Veranda') && txt.includes('Bright Lemon');
       })()`)
+    );
+    await runQuickDock(cdp, '14 needs half');
+    await waitFor(() =>
+      cdp.eval(`(() => {
+        const txt = document.querySelector('[data-testid="quick-dock-reply"]')?.textContent || '';
+        return txt.includes('Half & Half') && txt.includes('OUT (0)');
+      })()`)
+    );
+    await runQuickDock(cdp, '14 needs straws');
+    await waitFor(() =>
+      cdp.eval(`(() => {
+        const txt = document.querySelector('[data-testid="quick-dock-reply"]')?.textContent || '';
+        return txt.includes('Straws') && txt.includes('Needed next run');
+      })()`)
+    );
+    await runQuickDock(cdp, 'note buy more tape and labels');
+    await waitFor(() =>
+      cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Saved note')`)
+    );
+    await runQuickDock(cdp, 'note 14 cabinet latch is loose');
+    await waitFor(() =>
+      cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Saved note for Floor 14')`)
     );
     await runQuickDock(cdp, '2% milk 12/10 on floor 16');
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-dock-reply"]')?.textContent?.includes('Dec 10')`));
@@ -444,29 +466,47 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Home Alerts 430x932 Dark');
     await saveScreenshot(cdp, '05-home-alerts-430-dark.png');
 
-    // 7. Screenshot Dark Mode Settings > Recent Changes (Undo) & update check 3.4.1 -> 3.4.2
+    // Check Notes tab (5th bottom tab) shows both chat-created notes cleanly
+    await cdp.eval(`document.querySelector('[data-tab="notes"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="notes-list"]') !== null`));
+    assert.equal(await cdp.eval(`document.querySelectorAll('.nav-btn').length`), 5);
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="notes-list"]').innerText.includes('buy more tape and labels')`), true);
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="notes-list"]').innerText.includes('cabinet latch is loose')`), true);
+    await checkLayoutNoClipping(cdp, 'Notes 430x932 Dark');
+    await saveScreenshot(cdp, '06-notes-430-dark.png');
+
+    // Check Floor 14 minimal chat-first view: Straws shows in Needed Supplies, manual checkboxes tucked away, Milk + Flavia stay!
+    await cdp.eval(`window.location.hash = 'floor:loc-14'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="manual-supplies-card"]') !== null`));
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="flagged-supplies-section"]')?.innerText?.includes('Straws')`), true);
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]') !== null`), true);
+    await checkLayoutNoClipping(cdp, 'Floor 14 Minimal 430x932 Dark');
+    await saveScreenshot(cdp, '07-floor14-minimal-430-dark.png');
+
+    // 7. Screenshot Dark Mode Settings > Recent Changes (Undo) & update check 3.5.0 -> 3.5.1
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.1'`));
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.5.0'`));
+    assert.equal(await cdp.eval(`document.querySelector('#toggle-minimal-floor')?.checked`), true);
     await checkLayoutNoClipping(cdp, 'Settings Undo 430x932 Dark');
     await saveScreenshot(cdp, '04-settings-undo-430-dark.png');
 
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.4.1';", "const APP_VERSION = '3.4.2';");
+    swText = swText.replace("const APP_VERSION = '3.5.0';", "const APP_VERSION = '3.5.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.4.1';", "export const APP_VERSION = '3.4.2';");
+    verText = verText.replace("export const APP_VERSION = '3.5.0';", "export const APP_VERSION = '3.5.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.4.2'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.5.1'`),
       12000,
-      'App did not update to Version 3.4.2'
+      'App did not update to Version 3.5.1'
     );
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
     await waitFor(() => cdp.eval(`document.body.innerText.includes('KIND Bar')`));
 
-    console.log('All v3.4.1 E2E checks passed (Quick Log veranda+lemon, individual milk date replace, Flavia 10 loaded, Undo restores alerts, 3.4.1 -> 3.4.2 update)!');
+    console.log('All v3.5.0 E2E checks passed (Notes tab + chat notes, minimal floor view, 14 needs half OUT, Straws auto-enabled, Flavia 10 loaded, 3.5.0 -> 3.5.1 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

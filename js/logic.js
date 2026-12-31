@@ -780,13 +780,65 @@ export function computeAlerts(data, now = new Date()) {
  * Computes checklist progress ("9 of 14 checked") and hierarchical color status for a floor.
  * Hierarchy: 'red' (expired/out/needed now) > 'orange' (expiring/low/next run) > 'blue' (can wait) > 'green' (fine) > 'gray' (not checked yet).
  */
+export function isVisualCheckMinimalItem(item) {
+  if (!item) return false;
+  if (!isChecklistSupplyItem(item)) return false;
+  if (item.podBrand === 'flavia' || item.podBrand === 'nespresso') return false;
+  if (item.categoryId === 'cat-pods') return false;
+  return true;
+}
+
+export function addNote(data, text, { locationId = null } = {}, now = new Date()) {
+  const clean = String(text || '').trim();
+  if (!clean) return null;
+  if (!Array.isArray(data.notes)) data.notes = [];
+  const note = {
+    id: generateId('note'),
+    text: clean,
+    locationId: locationId || null,
+    done: false,
+    createdAt: now.toISOString(),
+    updatedAt: null,
+    doneAt: null,
+  };
+  data.notes.unshift(note);
+  return note;
+}
+
+export function updateNoteText(data, noteId, nextText, now = new Date()) {
+  const clean = String(nextText || '').trim();
+  if (!clean) return false;
+  const note = (data?.notes || []).find((n) => n.id === noteId);
+  if (!note) return false;
+  note.text = clean;
+  note.updatedAt = now.toISOString();
+  return true;
+}
+
+export function toggleNoteDone(data, noteId, now = new Date()) {
+  const note = (data?.notes || []).find((n) => n.id === noteId);
+  if (!note) return null;
+  note.done = !note.done;
+  note.doneAt = note.done ? now.toISOString() : null;
+  note.updatedAt = now.toISOString();
+  return note.done;
+}
+
+export function deleteNote(data, noteId) {
+  if (!Array.isArray(data?.notes)) return false;
+  const before = data.notes.length;
+  data.notes = data.notes.filter((n) => n.id !== noteId);
+  return data.notes.length < before;
+}
+
 export function getLocationStatusSummary(
   location,
   items,
   categoryMap,
   alerts,
   now = new Date(),
-  activeRun = null
+  activeRun = null,
+  { minimalFloorView = false } = {}
 ) {
   let totalCountable = 0;
   let checkedCount = 0;
@@ -798,6 +850,7 @@ export function getLocationStatusSummary(
       const sched = getSupplyEffectiveSchedule(location, item);
       const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
       if (cStatus === 'always_bring') continue;
+      if (minimalFloorView && isVisualCheckMinimalItem(item) && cStatus === null) continue;
       if (cStatus === null) {
         if (sched === 'last_run' && activeRun === 'morning') continue;
         if (sched === 'weekly') continue;
@@ -2127,6 +2180,7 @@ export function getFloorFinishCheck(data, locationId, now = new Date(), activeRu
       const sched = getSupplyEffectiveSchedule(location, item);
       const cStatus = getSupplyChecklistStatus(entry, item, now, { location });
       if (cStatus === 'always_bring') continue;
+      if (data.settings?.minimalFloorView && isVisualCheckMinimalItem(item) && cStatus === null) continue;
       if (cStatus === null) {
         if (sched === 'last_run' && activeRun === 'morning') continue;
         if (sched === 'weekly') continue;
@@ -2393,6 +2447,7 @@ const QUICK_ITEM_SYNONYMS = {
   'item-cups': ['hot cups', 'coffee cups', 'cups', 'cup'],
   'item-lids': ['lids', 'lid'],
   'item-sleeves': ['sleeves', 'sleeve', 'cup sleeves'],
+  'item-straws': ['stir straws', 'drinking straws', 'straws', 'straw'],
   'item-plates': ['plates', 'plate'],
   'item-bowls': ['bowls', 'bowl'],
   'item-forks': ['forks', 'fork'],
@@ -2430,7 +2485,10 @@ export function parseNaturalExpirationDate(rawText, now = new Date()) {
 function parseFullnessFromText(rawText, matchedAlias = '') {
   let scrubbed = String(rawText || '').toLowerCase().replace(/['’]/g, '');
   if (matchedAlias) {
-    scrubbed = scrubbed.replace(new RegExp(escapeRegExp(matchedAlias), 'ig'), ' ');
+    scrubbed = scrubbed.replace(
+      new RegExp(`(^|[^a-z0-9%])${escapeRegExp(matchedAlias)}(?=$|[^a-z0-9%])`, 'i'),
+      '$1 '
+    );
   }
   scrubbed = scrubbed.replace(/\bhalf\s+(?:and|&|n)\s+half\b/g, ' ');
 
@@ -2910,11 +2968,22 @@ function processSingleQuickClause(
   });
   if (itemHit) {
     const { item, matchedAlias, normalizedText } = itemHit;
+    let autoEnabledUndo = null;
     if (!isItemEnabledOnLocation(location, item, categoryMap)) {
-      return {
-        ok: false,
-        message: `${item.name} is turned off on ${locTitle}. Turn it on under More -> Edit Floor if needed.`,
-      };
+      if (item.id === 'item-straws') {
+        autoEnabledUndo = {
+          prevEnabledItemIds: Array.isArray(location.enabledItemIds) ? [...location.enabledItemIds] : [],
+          prevDisabledItemIds: Array.isArray(location.disabledItemIds) ? [...location.disabledItemIds] : [],
+        };
+        location.disabledItemIds = (location.disabledItemIds || []).filter((id) => id !== item.id);
+        if (!Array.isArray(location.enabledItemIds)) location.enabledItemIds = [];
+        if (!location.enabledItemIds.includes(item.id)) location.enabledItemIds.push(item.id);
+      } else {
+        return {
+          ok: false,
+          message: `${item.name} is turned off on ${locTitle}. Turn it on under More -> Edit Floor if needed.`,
+        };
+      }
     }
 
     const slotBefore = { ...ensureInventorySlot(location, item) };
@@ -2971,14 +3040,23 @@ function processSingleQuickClause(
     const effectiveToss = isTossVerb || inheritedToss;
 
     if (isChecklistSupplyItem(item)) {
+      const enabledPrefix = autoEnabledUndo ? 'Turned on & ' : '';
+      const invUndo = {
+        kind: 'inventory',
+        locationId: location.id,
+        itemId: item.id,
+        prevSlot: slotBefore,
+        prevLastCheckedAt,
+        ...(autoEnabledUndo || {}),
+      };
       if (effectiveOut || /\b(?:needed\s+now|now|urgent|asap)\b/.test(normLower)) {
         setSupplyPriority(data, location.id, item.id, 'now', now);
         return {
           ok: true,
           location,
           actionContext: { kind: effectiveOut ? 'out' : 'need', priority: 'now' },
-          reply: `Flagged ${locTitle} • ${item.name} as Needed now`,
-          undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+          reply: `${enabledPrefix}Flagged ${locTitle} • ${item.name} as Needed now`,
+          undoSnapshot: invUndo,
         };
       }
       if (isNeedPhrase) {
@@ -2993,8 +3071,8 @@ function processSingleQuickClause(
           ok: true,
           location,
           actionContext: { kind: 'need', priority: prio },
-          reply: `Flagged ${locTitle} • ${item.name} as ${getUrgencyMeta(prio).label}`,
-          undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+          reply: `${enabledPrefix}Flagged ${locTitle} • ${item.name} as ${getUrgencyMeta(prio).label}`,
+          undoSnapshot: invUndo,
         };
       }
       setSupplyPriority(data, location.id, item.id, 'ok', now);
@@ -3002,8 +3080,8 @@ function processSingleQuickClause(
         ok: true,
         location,
         actionContext: { kind: 'restock' },
-        reply: `Checked ${locTitle} • ${item.name} stocked`,
-        undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        reply: `${enabledPrefix}Checked ${locTitle} • ${item.name} stocked`,
+        undoSnapshot: invUndo,
       };
     }
 
@@ -3129,14 +3207,44 @@ function processSingleQuickClause(
           undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
         };
       }
-      const targetVal = explicitQty !== null ? explicitQty : 0.5;
+      // Scrub ONLY the first matched item alias (e.g. "half" in "14 needs half" or "14 half is low")
+      let scrubbedForLevel = normalizedText;
+      if (matchedAlias) {
+        scrubbedForLevel = scrubbedForLevel.replace(
+          new RegExp(`(^|[^a-z0-9%])${escapeRegExp(matchedAlias)}(?=$|[^a-z0-9%])`, 'i'),
+          '$1 '
+        );
+      }
+      scrubbedForLevel = scrubbedForLevel.replace(/\bhalf\s+(?:and|&|n)\s+half\b/gi, ' ');
+      const saysLow = /\b(?:low(?:\s+on)?|running\s+low|almost\s+out|half)\b/.test(scrubbedForLevel);
+      const targetVal = explicitQty !== null ? explicitQty : saysLow ? 0.5 : 0;
+      const clearedForNeedOut =
+        targetVal === 0
+          ? existingItemExps
+              .filter((e) => !removedExpirations.some((r) => r.id === e.id))
+              .map((e) => ({ ...e }))
+          : [];
       setLocationItemCount(data, location.id, item.id, targetVal, now);
+      const allCleared = [...removedExpirations, ...clearedForNeedOut];
+      const clearNote = allCleared.length
+        ? ` (cleared ${allCleared.length} old ${allCleared.length === 1 ? 'date' : 'dates'})`
+        : '';
       return {
         ok: true,
         location,
         actionContext: { kind: 'need', priority: 'next' },
-        reply: `Updated ${locTitle} • ${item.name} to ${formatAmount(targetVal)} (Low)`,
-        undoSnapshot: { kind: 'inventory', locationId: location.id, itemId: item.id, prevSlot: slotBefore, prevLastCheckedAt },
+        reply:
+          targetVal === 0
+            ? `Marked ${locTitle} • ${item.name} as OUT (0)${clearNote}`
+            : `Updated ${locTitle} • ${item.name} to ${formatAmount(targetVal)} (Low)`,
+        undoSnapshot: {
+          kind: 'inventory',
+          locationId: location.id,
+          itemId: item.id,
+          prevSlot: slotBefore,
+          prevLastCheckedAt,
+          removedExpirations: allCleared,
+        },
       };
     }
 
@@ -3288,6 +3396,25 @@ function applySingleUndoSnapshot(data, snap) {
     data.fullyOutOfStockItemIds = Array.isArray(snap.prevList) ? [...snap.prevList] : [];
     return true;
   }
+  if (snap.kind === 'note_add') {
+    deleteNote(data, snap.noteId);
+    return true;
+  }
+  if (snap.kind === 'note_delete') {
+    if (!Array.isArray(data.notes)) data.notes = [];
+    if (snap.note && !data.notes.some((n) => n.id === snap.note.id)) {
+      data.notes.unshift({ ...snap.note });
+    }
+    return true;
+  }
+  if (snap.kind === 'note_toggle') {
+    const note = (data.notes || []).find((n) => n.id === snap.noteId);
+    if (note) {
+      note.done = Boolean(snap.prevDone);
+      note.doneAt = snap.prevDoneAt || null;
+    }
+    return true;
+  }
   if (snap.kind === 'item' || snap.kind === 'reminder') {
     return undoBringLineDelivered(data, snap);
   }
@@ -3298,6 +3425,12 @@ function applySingleUndoSnapshot(data, snap) {
   if (snap.kind === 'inventory') {
     location.inventory[snap.itemId] = { ...snap.prevSlot };
     location.lastCheckedAt = snap.prevLastCheckedAt;
+    if (Array.isArray(snap.prevEnabledItemIds)) {
+      location.enabledItemIds = [...snap.prevEnabledItemIds];
+    }
+    if (Array.isArray(snap.prevDisabledItemIds)) {
+      location.disabledItemIds = [...snap.prevDisabledItemIds];
+    }
     if (snap.addedExpirationId) {
       deleteLocationExpiration(data, snap.locationId, snap.addedExpirationId);
     }
@@ -3414,6 +3547,52 @@ export function applyQuickLogCommand(
   }
 
   if (!Array.isArray(data.quickLog)) data.quickLog = [];
+
+  // Notes shortcut (works WITH or WITHOUT a floor number — keeps full sentence intact!)
+  const noteLeadMatch = /^(?:add\s+(?:a\s+)?notes?|notes?|write\s+down|jot(?:\s+down)?)(?:\s*[:\-]\s*|\s+)(.+)$/i.exec(text);
+  if (noteLeadMatch) {
+    const rawBody = noteLeadMatch[1].trim();
+    const floorHit = findFloorInQuickText(data.locations, rawBody, null);
+    let cleanBody = rawBody;
+    let locId = null;
+    let locLabel = '';
+    if (floorHit) {
+      locId = floorHit.location.id;
+      locLabel = formatLocationTitle(floorHit.location);
+      const stripped = stripFloorFromNote(rawBody, floorHit.matchedText)
+        .replace(/^[:\-,\s]+/, '')
+        .trim();
+      if (stripped) cleanBody = stripped;
+    } else if (defaultLocationId) {
+      const defLoc = data.locations.find((l) => l.id === defaultLocationId);
+      if (defLoc) {
+        locId = defLoc.id;
+        locLabel = formatLocationTitle(defLoc);
+        const strippedHere = rawBody.replace(/^here\b[:\-,\s]*/i, '').trim();
+        if (strippedHere) cleanBody = strippedHere;
+      }
+    }
+    const savedNote = addNote(data, cleanBody, { locationId: locId }, now);
+    if (savedNote) {
+      const reply = locLabel
+        ? `Saved note for ${locLabel}: "${savedNote.text}"`
+        : `Saved note: "${savedNote.text}"`;
+      const undoSnapshot = { kind: 'note_add', noteId: savedNote.id };
+      const logEntry = {
+        id: generateId('qlog'),
+        text,
+        reply,
+        locationId: locId,
+        createdAt: now.toISOString(),
+        undoSnapshot,
+        undone: false,
+      };
+      data.quickLog.unshift(logEntry);
+      if (data.quickLog.length > 12) data.quickLog.length = 12;
+      recordActionHistory(data, `Quick Log: ${reply}`, undoSnapshot, now, { linkedQuickLogId: logEntry.id });
+      return { ok: true, message: reply, entry: logEntry };
+    }
+  }
 
   // Building-wide "fully out of stock" / "back in stock" shortcut (no floor number required!)
   const lowWhole = normalizeDictationText(text);
