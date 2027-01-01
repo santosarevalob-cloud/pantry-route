@@ -10,9 +10,27 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Pantry Route">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#F4F6F2" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0B0F0C" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#060911" id="meta-theme-color">
   <meta name="format-detection" content="telephone=no">
+
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('pantry_route_primary_v1');
+        var parsed = raw ? JSON.parse(raw) : null;
+        var mode = parsed && parsed.settings && parsed.settings.themeMode;
+        if (mode !== 'light' && mode !== 'auto') mode = 'dark';
+        var resolved = mode === 'auto'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : mode;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themeMode = mode;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'dark';
+        document.documentElement.dataset.themeMode = 'dark';
+      }
+    })();
+  </script>
 
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
@@ -22,6 +40,24 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <!-- Optical Liquid Glass refraction filter (pure offline SVG; graceful blur fallback on Safari) -->
+  <svg width="0" height="0" style="position:fixed;pointer-events:none;opacity:0" aria-hidden="true">
+    <defs>
+      <filter id="liquid-glass-refract" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.014 0.022" numOctaves="2" seed="7" result="noise" />
+        <feGaussianBlur in="noise" stdDeviation="2.2" result="softNoise" />
+        <feDisplacementMap in="SourceGraphic" in2="softNoise" scale="11" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+    </defs>
+  </svg>
+
+  <div class="liquid-ambient" aria-hidden="true">
+    <span class="bg-orb orb-1"></span>
+    <span class="bg-orb orb-2"></span>
+    <span class="bg-orb orb-3"></span>
+    <span class="bg-orb orb-4"></span>
+  </div>
+
   <div id="app-shell" class="app-shell">
     <header id="app-header" class="app-header"></header>
     <main id="app-main" class="app-main" tabindex="-1"></main>

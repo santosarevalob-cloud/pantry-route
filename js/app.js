@@ -1,10 +1,12 @@
-import { getDefaultRunId, getLocalDateString, getWorkdayDateString } from './dates.js';
+import { getLocalDateString, getWorkdayDateString } from './dates.js';
 import {
   applyQuickLogCommand,
   computeAlerts,
   computeBringList,
   formatLocationTitle,
+  previewQuickLogCommand,
   syncWorkdayRollover,
+  undoHistoryEntry,
   undoQuickLogEntry,
 } from './logic.js';
 import {
@@ -35,19 +37,43 @@ import { confirmAction, escapeHtml, ICONS, showToast } from './ui-helpers.js';
 let appState = null;
 let safetyCopy = null;
 let currentRoute = 'home';
-let activeRun = getDefaultRunId(new Date());
+let activeRun = 'daily';
 let lastRenderedDateStr = getLocalDateString(new Date());
 let lastRenderedWorkdayStr = getWorkdayDateString(new Date());
 let swRegistration = null;
 let quickDockFeedback = null; // { ok, text, logId?, locationId? }
 let quickDockDraft = '';
+let quickComposerFloorOverride = null; // string floorId | 'general' | null (follow current screen)
 let pendingOpenMilkItemId = null;
 let pendingSlideDir = null;
 
-function setActiveRun(runId) {
-  if (runId !== 'morning' && runId !== 'finishing') return;
-  activeRun = runId;
+function setActiveRun() {
+  activeRun = 'daily';
   renderApp();
+}
+
+function applyThemeMode(mode) {
+  const safeMode = mode === 'light' || mode === 'auto' ? mode : 'dark';
+  const resolved =
+    safeMode === 'auto'
+      ? window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+        ? 'light'
+        : 'dark'
+      : safeMode;
+  document.documentElement.dataset.themeMode = safeMode;
+  document.documentElement.dataset.theme = resolved;
+  const metaTheme = document.getElementById('meta-theme-color');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', resolved === 'light' ? '#EEF2F8' : '#060911');
+  }
+}
+
+if (typeof window !== 'undefined' && window.matchMedia) {
+  try {
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+      if (document.documentElement.dataset.themeMode === 'auto') applyThemeMode('auto');
+    });
+  } catch {}
 }
 
 const runtimeStatus = {
@@ -143,10 +169,15 @@ function renderHeader(screen) {
   }
 }
 
-async function handleFloatingQuickLog(rawText) {
-  const activeFloorId = currentRoute.startsWith('floor:')
-    ? currentRoute.slice('floor:'.length)
-    : null;
+async function handleFloatingQuickLog(rawText, overrideFloorId = undefined) {
+  const activeFloorId =
+    overrideFloorId === 'general'
+      ? null
+      : overrideFloorId !== undefined
+      ? overrideFloorId
+      : currentRoute.startsWith('floor:')
+      ? currentRoute.slice('floor:'.length)
+      : null;
 
   const tryApply = async (forceLargeQty) => {
     const result = applyQuickLogCommand(appState, rawText, new Date(), {
@@ -168,7 +199,7 @@ async function handleFloatingQuickLog(rawText) {
   };
 
   const { handled, result } = await tryApply(false);
-  if (!handled) return;
+  if (!handled) return false;
 
   if (result.ok) {
     quickDockDraft = '';
@@ -180,10 +211,233 @@ async function handleFloatingQuickLog(rawText) {
     };
     await commitState();
     renderApp();
+    return true;
   } else {
     quickDockFeedback = { ok: false, text: result.message };
     renderQuickLogDock();
+    return false;
   }
+}
+
+function getFloorShortChipLabel(loc) {
+  const name = String(loc?.name || '').trim();
+  if (/^27\s*-\s*front$/i.test(name)) return '27F';
+  if (/^27\s*-\s*back$/i.test(name)) return '27B';
+  const roomMatch = /\b(\d{4})\b/.exec(name);
+  if (roomMatch) return roomMatch[1];
+  return name.slice(0, 8);
+}
+
+function openQuickLogSheet() {
+  if (!appState) return;
+  const activeRouteFloorId = currentRoute.startsWith('floor:')
+    ? currentRoute.slice('floor:'.length)
+    : null;
+  let selectedFloor = quickComposerFloorOverride ?? activeRouteFloorId ?? 'general';
+  if (selectedFloor !== 'general' && !appState.locations.some((l) => l.id === selectedFloor)) {
+    selectedFloor = activeRouteFloorId || 'general';
+  }
+
+  const activeFloors = (appState.locations || []).filter((l) => l.active);
+  const chipFloors = [];
+  if (activeRouteFloorId) {
+    const cur = activeFloors.find((l) => l.id === activeRouteFloorId);
+    if (cur) chipFloors.push(cur);
+  }
+  for (const loc of activeFloors) {
+    if (chipFloors.length >= 6) break;
+    if (!chipFloors.some((x) => x.id === loc.id)) chipFloors.push(loc);
+  }
+
+  const lastHistory = (appState.actionHistory || []).find((h) => !h.undone) || null;
+  const overlay = document.getElementById('modal-root');
+  if (!overlay) return;
+
+  const renderPreviewHtml = () => {
+    const defaultLocId = selectedFloor === 'general' ? null : selectedFloor;
+    const prev = previewQuickLogCommand(appState, quickDockDraft, new Date(), {
+      defaultLocationId: defaultLocId,
+    });
+    if (prev.empty) {
+      return `
+        <div class="ql-preview-empty small muted">
+          Type or dictate — live preview shows every update <strong>before</strong> saving.
+        </div>
+      `;
+    }
+    if (!prev.ok) {
+      return `
+        <div class="ql-preview-card is-warn" data-testid="ql-live-preview">
+          <div class="ql-preview-head"><span>Needs one detail</span></div>
+          <div class="small" style="padding:10px 13px">${escapeHtml(prev.message)}</div>
+        </div>
+      `;
+    }
+    return `
+      <div class="ql-preview-card" data-testid="ql-live-preview">
+        <div class="ql-preview-head">
+          <span class="ql-spark">${ICONS.spark}</span>
+          <span>Will update ${prev.items.length} ${prev.items.length === 1 ? 'thing' : 'things'}</span>
+          <span class="ql-preview-ready">Ready</span>
+        </div>
+        ${prev.items
+          .map(
+            (it) => `
+              <div class="ql-preview-row">
+                <span class="p-dot ${escapeHtml(it.tone)}"></span>
+                <span class="ql-preview-text">${escapeHtml(it.text)}</span>
+                <span class="pill pill-tone-${escapeHtml(it.tone)}">${escapeHtml(it.badge)}</span>
+              </div>
+            `
+          )
+          .join('')}
+      </div>
+    `;
+  };
+
+  overlay.innerHTML = `
+    <div class="ql-sheet-card" role="dialog" aria-modal="true" aria-label="Quick Log" data-testid="quick-log-sheet">
+      <div class="sheet-grabber"></div>
+      <div class="ql-sheet-head">
+        <h2 class="ql-sheet-title">Quick Log</h2>
+        <button type="button" class="ql-done-btn" id="ql-sheet-close">Done</button>
+      </div>
+
+      <div class="ql-ctx-strip" role="group" aria-label="Target floor">
+        ${chipFloors
+          .map(
+            (loc) => `
+              <button type="button" class="ql-ctx-chip${selectedFloor === loc.id ? ' is-active' : ''}" data-ql-floor="${escapeHtml(loc.id)}">${escapeHtml(
+              loc.id === activeRouteFloorId ? formatLocationTitle(loc) : getFloorShortChipLabel(loc)
+            )}</button>
+            `
+          )
+          .join('')}
+        <button type="button" class="ql-ctx-chip${selectedFloor === 'general' ? ' is-active' : ''}" data-ql-floor="general">General</button>
+      </div>
+
+      <form id="ql-sheet-form" class="ql-composer-box">
+        <textarea
+          id="ql-sheet-input"
+          class="ql-composer-input"
+          rows="2"
+          placeholder="e.g. half out, oat exp jan 12, veranda &amp; straws"
+          autocomplete="off"
+        >${escapeHtml(quickDockDraft)}</textarea>
+        <div class="ql-composer-actions">
+          <button type="button" class="ql-mic-btn" id="ql-sheet-mic" aria-label="Focus to use iPhone dictation">${ICONS.mic}</button>
+          <button type="submit" class="ql-sheet-send" id="ql-sheet-send" aria-label="Save quick log">${ICONS.send}</button>
+        </div>
+      </form>
+
+      <div id="ql-sheet-preview">${renderPreviewHtml()}</div>
+
+      <div class="ql-shortcuts-block">
+        <div class="small muted" style="font-weight:700;letter-spacing:0.04em;font-size:0.7rem;text-transform:uppercase">Quick Actions</div>
+        <div class="ql-shortcut-grid">
+          <button type="button" class="ql-sc-chip" data-ql-insert="note ">📝 Note</button>
+          <button type="button" class="ql-sc-chip" data-ql-insert=" out">🥛 Out</button>
+          <button type="button" class="ql-sc-chip" data-ql-insert=" exp ">📅 Exp date</button>
+          <button type="button" class="ql-sc-chip" data-ql-insert=" fully out of stock">🚫 Everywhere</button>
+          <button type="button" class="ql-sc-chip" data-ql-insert="replaced ">☕ Replaced</button>
+          <button type="button" class="ql-sc-chip" data-ql-insert=" now">⚡ Now</button>
+        </div>
+      </div>
+
+      ${
+        lastHistory
+          ? `
+            <div class="ql-undo-strip">
+              <span class="ql-undo-text">Last: ${escapeHtml(lastHistory.label)}</span>
+              <button type="button" class="ql-undo-btn" id="ql-sheet-undo">Undo</button>
+            </div>
+          `
+          : ''
+      }
+    </div>
+  `;
+  overlay.hidden = false;
+
+  const closeSheet = () => {
+    overlay.hidden = true;
+    overlay.innerHTML = '';
+    document.removeEventListener('keydown', onKey);
+    renderQuickLogDock();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') closeSheet();
+  };
+  document.addEventListener('keydown', onKey);
+  overlay.onclick = (e) => {
+    if (e.target === overlay) closeSheet();
+  };
+
+  const inputEl = overlay.querySelector('#ql-sheet-input');
+  const previewEl = overlay.querySelector('#ql-sheet-preview');
+
+  const updatePreview = () => {
+    quickDockDraft = inputEl.value;
+    previewEl.innerHTML = renderPreviewHtml();
+  };
+
+  inputEl.addEventListener('input', updatePreview);
+  overlay.querySelector('#ql-sheet-close').addEventListener('click', closeSheet);
+  overlay.querySelector('#ql-sheet-mic').addEventListener('click', () => {
+    inputEl.focus();
+    showToast('Tap the mic on your iPhone keyboard to speak');
+  });
+
+  overlay.querySelectorAll('[data-ql-floor]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedFloor = btn.dataset.qlFloor;
+      quickComposerFloorOverride = selectedFloor === activeRouteFloorId ? null : selectedFloor;
+      overlay.querySelectorAll('[data-ql-floor]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.qlFloor === selectedFloor);
+      });
+      updatePreview();
+    });
+  });
+
+  overlay.querySelectorAll('[data-ql-insert]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const snippet = btn.dataset.qlInsert;
+      const cur = inputEl.value;
+      if (snippet.startsWith(' ') && cur && !cur.endsWith(' ')) {
+        inputEl.value = `${cur}${snippet}`;
+      } else {
+        inputEl.value = `${cur}${snippet.trimStart()}`;
+      }
+      updatePreview();
+      inputEl.focus();
+    });
+  });
+
+  overlay.querySelector('#ql-sheet-undo')?.addEventListener('click', async () => {
+    if (!lastHistory) return;
+    const res = undoHistoryEntry(appState, lastHistory.id);
+    if (res.ok) {
+      await commitState();
+      showToast(`Undone: ${res.entry.label}`);
+      closeSheet();
+      renderApp();
+    }
+  });
+
+  overlay.querySelector('#ql-sheet-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ok = await handleFloatingQuickLog(
+      inputEl.value,
+      selectedFloor === 'general' ? 'general' : selectedFloor
+    );
+    if (ok) {
+      quickComposerFloorOverride = null;
+      closeSheet();
+    } else {
+      updatePreview();
+    }
+  });
+
+  setTimeout(() => inputEl.focus(), 40);
 }
 
 function renderQuickLogDock() {
@@ -198,8 +452,8 @@ function renderQuickLogDock() {
     : null;
 
   const placeholder = activeFloor
-    ? `Quick log for ${activeFloor.name}…`
-    : 'e.g. 14 needs half, or note buy tape';
+    ? `Type or speak… e.g. oat jan 12`
+    : 'Quick log: 14 needs half, note…';
 
   const alreadyOnTarget =
     quickDockFeedback?.locationId && activeFloorId === quickDockFeedback.locationId;
@@ -225,11 +479,16 @@ function renderQuickLogDock() {
     `
     : '';
 
+  const ctxChipHtml = activeFloor
+    ? `<button type="button" class="quick-dock-ctx" id="quick-dock-expand" title="Open Quick Log sheet">${escapeHtml(getFloorShortChipLabel(activeFloor))}</button>`
+    : '';
+
   const prevFocused = document.activeElement?.id === 'quick-dock-input';
   dockEl.innerHTML = `
     <div class="quick-dock-inner">
       ${feedbackHtml}
       <form id="quick-dock-form" class="quick-dock-form" data-testid="quick-log-dock">
+        ${ctxChipHtml}
         <input
           type="text"
           id="quick-dock-input"
@@ -239,6 +498,7 @@ function renderQuickLogDock() {
           aria-label="${escapeHtml(activeFloor ? `Quick log for ${formatLocationTitle(activeFloor)}` : 'Quick log')}"
           autocomplete="off"
         >
+        <button type="button" class="quick-dock-sheet-btn" id="quick-dock-sheet-btn" aria-label="Open Quick Log composer with live preview" title="Live preview">${ICONS.spark}</button>
         <button type="submit" class="quick-dock-send" id="quick-dock-send" aria-label="Send quick log">${ICONS.send}</button>
       </form>
     </div>
@@ -249,10 +509,12 @@ function renderQuickLogDock() {
     quickDockDraft = inputEl.value;
   });
 
+  dockEl.querySelector('#quick-dock-expand')?.addEventListener('click', openQuickLogSheet);
+  dockEl.querySelector('#quick-dock-sheet-btn')?.addEventListener('click', openQuickLogSheet);
+
   dockEl.querySelector('#quick-dock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const raw = inputEl.value;
-    await handleFloatingQuickLog(raw);
+    await handleFloatingQuickLog(inputEl.value);
   });
 
   dockEl.querySelector('#dock-dismiss-btn')?.addEventListener('click', () => {
@@ -328,6 +590,7 @@ function renderBottomNav(now) {
 
 function renderApp() {
   if (!appState) return;
+  applyThemeMode(appState.settings?.themeMode || 'dark');
   const now = new Date();
   const todayStr = getLocalDateString(now);
   const workdayStr = getWorkdayDateString(now);
@@ -335,7 +598,7 @@ function renderApp() {
     saveAppState(appState).catch(() => {});
   }
   if (todayStr !== lastRenderedDateStr || workdayStr !== lastRenderedWorkdayStr) {
-    activeRun = getDefaultRunId(now);
+    activeRun = 'daily';
   }
   lastRenderedDateStr = todayStr;
   lastRenderedWorkdayStr = workdayStr;
@@ -345,6 +608,7 @@ function renderApp() {
     now,
     activeRun,
     setActiveRun,
+    applyThemeMode,
     navigate,
     commit: commitState,
     replaceState,

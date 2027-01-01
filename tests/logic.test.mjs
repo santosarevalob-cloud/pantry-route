@@ -9,6 +9,7 @@ import {
 import {
   addFloorReminder,
   addLocationExpiration,
+  addNewMilkCarton,
   addNote,
   applyQuickLogCommand,
   buildCategoryMap,
@@ -39,6 +40,7 @@ import {
   isVisualCheckMinimalItem,
   markAllRemindersDone,
   markBringLineDelivered,
+  previewQuickLogCommand,
   promoteAgedCanWaitItems,
   recordActionHistory,
   replaceMilkExpiration,
@@ -80,7 +82,7 @@ test('v8 initial seed data sets route order with 27 Front & Back, 3-day window, 
   const now = localTime(2026, 12, 15);
   const data = createInitialData(now);
 
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
   assert.equal(data.settings.expiringSoonDays, 3);
 
   assert.deepEqual(
@@ -220,7 +222,7 @@ test('v11 removes reserve tracking cleanly on upgrade while preserving active co
   addLocationExpiration(oldV10, f27Old.id, 'item-whole-milk', '2026-12-20', 1, 'Full', tue);
 
   const data = migrateData(oldV10);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
   assert.equal(data.settings.alwaysShowFridayReserve, false);
   const f27 = data.locations.find((l) => l.name === '27 - Front');
   const whole = data.items.find((i) => i.name === 'Whole');
@@ -456,7 +458,7 @@ test('upgrading v1 saved data & restoring an old v1 backup file preserves all us
   assert.equal(validated.valid, true);
   const upgraded = validated.data;
 
-  assert.equal(upgraded.dataVersion, 14);
+  assert.equal(upgraded.dataVersion, 15);
   assert.equal(upgraded.settings.expiringSoonDays, 3);
   assert.equal(upgraded.settings.alwaysShowFridayReserve, false);
   const teaItem = upgraded.items.find((i) => i.name === 'Earl Grey');
@@ -495,7 +497,7 @@ test('upgrading v2 data to v3 updates default Milk targets to 1 / low 0.5 withou
   f27.inventory['item-oat-milk'] = { activeCount: 1, activeTarget: 3, activeLowAt: 1 };
 
   const upgraded = migrateData(v2Data);
-  assert.equal(upgraded.dataVersion, 14);
+  assert.equal(upgraded.dataVersion, 15);
   const upF27 = upgraded.locations.find((l) => l.id === 'loc-27');
   assert.equal(upF27.inventory['item-whole-milk'].activeTarget, 1);
   assert.equal(upF27.inventory['item-whole-milk'].activeLowAt, 0.5);
@@ -514,7 +516,7 @@ test('upgrading v3 data to v4 maps midday/last_run to finishing and migrates twi
   f19.machines[0].tasks[0].lastDoneDate = '2026-12-15';
 
   const upgraded = migrateData(v3);
-  assert.equal(upgraded.dataVersion, 14);
+  assert.equal(upgraded.dataVersion, 15);
   assert.equal(upgraded.items.find((i) => i.id === 'item-white-sugar').bringTiming, 'finishing');
   assert.equal(upgraded.items.find((i) => i.id === 'item-illy-regular').bringTiming, 'finishing');
 
@@ -874,7 +876,7 @@ test('v7 Skim (2130 only), Coconut (2140 only), Quick Log 12/24 format, and Espr
   setLocationItemCount(v6, f27v6.id, 'item-whole-milk', 0.5, tueMorning);
 
   const data = migrateData(v6);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
 
   const catMap = buildCategoryMap(data.categories);
   const skim = data.items.find((i) => i.id === 'item-skim-milk');
@@ -986,7 +988,7 @@ test('v8 upgrade adds 10 Snacks only on 2130 and splits Floor 27 into Front & Ba
   setLocationItemCount(v7, 'loc-27', 'item-whole-milk', 0.5, now);
 
   const data = migrateData(v7);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
   const catMap = buildCategoryMap(data.categories);
 
   const front = data.locations.find((l) => l.id === 'loc-27');
@@ -1066,7 +1068,7 @@ test('v12 adds 9 Flavia (3x3) + 12 Nespresso flavors and upgrades 2130 snacks to
   f27Old.machines[0].usedItemIds = ['item-nespresso-pods'];
 
   const data = migrateData(v11);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
 
   // Flavia 10 in exact shelf order (original 3x3 + Cocoa Bliss)
   const flaviaItems = data.items.filter((it) => it.podBrand === 'flavia');
@@ -1133,7 +1135,7 @@ test('v13 adds Cocoa Bliss on upgrade and records/undoes changes across Settings
   );
 
   const data = migrateData(v12);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
   assert.ok(Array.isArray(data.actionHistory));
   const f2140 = data.locations.find((l) => l.id === 'loc-21-2140');
   const f27 = data.locations.find((l) => l.id === 'loc-27');
@@ -1209,7 +1211,7 @@ test('v9 features: Can wait auto-promotion, OUT clears milk dates, replace swaps
     createdAt: wed.toISOString(),
   });
   const data = migrateData(v8);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
   const f17 = data.locations.find((l) => l.id === 'loc-17');
   assert.equal(f17.cleanTimerMinutes, 0);
   assert.equal(f17.expirations[0].photoDataUrl, 'data:image/jpeg;base64,AAAA');
@@ -1371,7 +1373,7 @@ test('v3.5.0 (data v14): Notes + chat notes, "14 needs half" = OUT (0), Straws (
   delete v13.notes;
   delete v13.settings.minimalFloorView;
   const data = migrateData(v13);
-  assert.equal(data.dataVersion, 14);
+  assert.equal(data.dataVersion, 15);
   assert.equal(data.settings.minimalFloorView, true);
   assert.deepEqual(data.notes, []);
 
@@ -1439,4 +1441,46 @@ test('v3.5.0 (data v14): Notes + chat notes, "14 needs half" = OUT (0), Straws (
     else toggleSupplyChecked(data, f14.id, it.id, now);
   }
   assert.equal(getFloorFinishCheck(data, f14.id, now, 'finishing').needsWarning, false);
+});
+
+test('v4.0.0 (data v15): dark mode default, addNewMilkCarton keeps old date+count, Quick Log live preview & "&" splitting', () => {
+  const now = localTime(2026, 12, 31, 10, 0);
+
+  // Upgrade v14 -> v15 defaults themeMode to 'dark' without touching user data
+  const v14 = createInitialData(now);
+  v14.dataVersion = 14;
+  delete v14.settings.themeMode;
+  const data = migrateData(v14);
+  assert.equal(data.dataVersion, 15);
+  assert.equal(data.settings.themeMode, 'dark');
+
+  const f14 = data.locations.find((l) => l.id === 'loc-14');
+
+  // Add a fresh carton alongside a low older carton: BOTH dates stay & count adds +1!
+  setLocationItemCount(data, f14.id, 'item-whole-milk', 0.5, now);
+  const oldExp = addLocationExpiration(data, f14.id, 'item-whole-milk', '2027-01-01', 1, '1/2', now);
+  const added = addNewMilkCarton(data, f14.id, 'item-whole-milk', '2027-01-15', 1, now);
+  assert.ok(added);
+  assert.equal(f14.inventory['item-whole-milk'].activeCount, 1.5);
+  const wholeExps = f14.expirations.filter((e) => e.itemId === 'item-whole-milk');
+  assert.deepEqual(wholeExps.map((e) => e.date), ['2027-01-01', '2027-01-15']);
+  assert.equal(wholeExps[0].id, oldExp.id);
+
+  // Undo restores 0.5 and ONLY the older carton date
+  assert.equal(undoBatchAction(data, added.undoSnapshot), true);
+  assert.equal(f14.inventory['item-whole-milk'].activeCount, 0.5);
+  assert.deepEqual(
+    f14.expirations.filter((e) => e.itemId === 'item-whole-milk').map((e) => e.date),
+    ['2027-01-01']
+  );
+
+  // Live preview does NOT mutate real data & supports '&' splitting!
+  const beforeStraws = Boolean(f14.enabledItemIds.includes('item-straws'));
+  const prev = previewQuickLogCommand(data, 'half out, oat exp jan 12, veranda & straws', now, {
+    defaultLocationId: f14.id,
+  });
+  assert.equal(prev.ok, true, prev.message);
+  assert.equal(prev.items.length, 4);
+  assert.equal(f14.inventory['item-half-and-half']?.activeCount ?? null, null);
+  assert.equal(f14.enabledItemIds.includes('item-straws'), beforeStraws);
 });

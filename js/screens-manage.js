@@ -251,12 +251,14 @@ export function renderNotesScreen({ state, now, navigate, commit, rerender }) {
 /**
  * More Tab Hub (Notes, Contacts & Settings)
  */
-export function renderMoreScreen({ state, now, navigate }) {
+export function renderMoreScreen({ state, now, navigate, commit, applyThemeMode }) {
   const lastBackupText = state.lastBackupAt
     ? formatLocalDateTime(state.lastBackupAt, now)
     : 'Never';
   const backupStatus = getBackupReminderStatus(state.lastBackupAt, state.createdAt, now, 7);
   const openNoteCount = (state.notes || []).filter((n) => !n.done).length;
+  const curTheme = state.settings?.themeMode || 'dark';
+  const isLight = curTheme === 'light';
 
   return {
     title: 'More',
@@ -290,9 +292,17 @@ export function renderMoreScreen({ state, now, navigate }) {
         <button type="button" class="list-row-btn" id="more-go-settings">
           <div class="list-row-main">
             <div class="list-row-title">Settings</div>
-            <div class="small muted">Floors, items, rules, backup &amp; version${backupStatus.overdue ? ' • Backup reminder' : ''}</div>
+            <div class="small muted">Appearance, floors, items, backup &amp; version${backupStatus.overdue ? ' • Backup reminder' : ''}</div>
           </div>
           <span aria-hidden="true" style="font-size:1.3rem;font-weight:700;color:var(--text-muted)">›</span>
+        </button>
+
+        <button type="button" class="list-row-btn" id="more-toggle-theme">
+          <div class="list-row-main">
+            <div class="list-row-title">Switch to ${isLight ? 'Dark' : 'Light'} Mode</div>
+            <div class="small muted">Currently ${escapeHtml(curTheme === 'auto' ? 'Auto (matches iPhone)' : isLight ? 'Light' : 'Dark (default)')}</div>
+          </div>
+          <span aria-hidden="true" style="display:flex;color:var(--accent)">${isLight ? ICONS.moon : ICONS.sun}</span>
         </button>
       </div>
 
@@ -305,6 +315,13 @@ export function renderMoreScreen({ state, now, navigate }) {
       root.querySelector('#more-go-notes').addEventListener('click', () => navigate('notes'));
       root.querySelector('#more-go-contacts').addEventListener('click', () => navigate('contacts'));
       root.querySelector('#more-go-settings').addEventListener('click', () => navigate('settings'));
+      root.querySelector('#more-toggle-theme').addEventListener('click', async () => {
+        const nextMode = isLight ? 'dark' : 'light';
+        state.settings.themeMode = nextMode;
+        if (typeof applyThemeMode === 'function') applyThemeMode(nextMode);
+        await commit();
+        showToast(nextMode === 'dark' ? 'Dark Mode on' : 'Light Mode on');
+      });
     },
   };
 }
@@ -443,6 +460,7 @@ export function renderSettingsScreen({
   safetyCopy,
   refreshSafetyCopy,
   checkForUpdates,
+  applyThemeMode,
 }) {
   const lastBackupText = state.lastBackupAt
     ? formatLocalDateTime(state.lastBackupAt, now)
@@ -548,12 +566,29 @@ export function renderSettingsScreen({
         ${historyPreviewHtml}
       </section>
 
+      <section class="card card-stack" data-testid="appearance-card">
+        <h3 class="section-heading" style="margin-top:0">Appearance</h3>
+        <div class="seg-control" role="radiogroup" aria-label="App theme">
+          ${[
+            ['dark', 'Dark'],
+            ['light', 'Light'],
+            ['auto', 'Auto'],
+          ]
+            .map(([id, label]) => {
+              const cur = state.settings?.themeMode || 'dark';
+              return `<button type="button" role="radio" aria-checked="${cur === id ? 'true' : 'false'}" class="seg-btn${cur === id ? ' is-active' : ''}" data-set-theme="${id}">${label}</button>`;
+            })
+            .join('')}
+        </div>
+        <div class="small muted">Dark Liquid Glass is the default. Pick Light anytime, or Auto to match your iPhone.</div>
+      </section>
+
       <section class="card card-stack">
         <h3 class="section-heading" style="margin-top:0">Floor Screen</h3>
         <label class="toggle-setting-row" for="toggle-minimal-floor">
           <div style="min-width:0;flex:1">
-            <div style="font-weight:650;font-size:0.95rem">Minimal floor view (chat-first)</div>
-            <div class="small muted">Hides manual checkboxes for cups, sugar, supplies, powders, espresso, and tableware. Keeps Milk, Flavia/Nespresso pods, and 2130 Snacks.</div>
+            <div style="font-weight:650;font-size:0.95rem">Liquid Glass minimal view</div>
+            <div class="small muted">Puts Needed &amp; Reminders on top, Date-first Milk rows below, compact Flavia strip, and hides Sugar &amp; Nespresso checkboxes.</div>
           </div>
           <input type="checkbox" id="toggle-minimal-floor" class="toggle-checkbox" ${state.settings.minimalFloorView ? 'checked' : ''}>
         </label>
@@ -594,6 +629,15 @@ export function renderSettingsScreen({
     bind(root) {
       root.querySelector('#btn-go-floors').addEventListener('click', () => navigate('settings-floors'));
       root.querySelector('#btn-go-items').addEventListener('click', () => navigate('settings-items'));
+      root.querySelectorAll('[data-set-theme]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const mode = btn.dataset.setTheme;
+          state.settings.themeMode = mode;
+          if (typeof applyThemeMode === 'function') applyThemeMode(mode);
+          await commit();
+          rerender();
+        });
+      });
       root.querySelector('#toggle-minimal-floor')?.addEventListener('change', async (e) => {
         state.settings.minimalFloorView = Boolean(e.target.checked);
         await commit();

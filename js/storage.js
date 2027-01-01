@@ -878,7 +878,25 @@ function upgradeFromV13ToV14(input) {
 }
 
 /**
- * Upgrades and normalizes saved data from any older DATA_VERSION to v14.
+ * Upgrades v14 data to v15:
+ * - Defaults `settings.themeMode` to `'dark'` (user can switch to Light or Auto in Settings).
+ */
+function upgradeFromV14ToV15(input) {
+  if (!input.settings || typeof input.settings !== 'object') {
+    input.settings = {};
+  }
+  if (
+    input.settings.themeMode !== 'dark' &&
+    input.settings.themeMode !== 'light' &&
+    input.settings.themeMode !== 'auto'
+  ) {
+    input.settings.themeMode = 'dark';
+  }
+  return input;
+}
+
+/**
+ * Upgrades and normalizes saved data from any older DATA_VERSION to v15.
  */
 export function migrateData(raw) {
   if (!raw || typeof raw !== 'object') {
@@ -926,6 +944,9 @@ export function migrateData(raw) {
   }
   if (version < 14) {
     input = upgradeFromV13ToV14(input);
+  }
+  if (version < 15) {
+    input = upgradeFromV14ToV15(input);
   }
 
   const base = createInitialData();
@@ -1280,6 +1301,10 @@ export function migrateData(raw) {
         input.settings?.minimalFloorView === undefined
           ? true
           : Boolean(input.settings.minimalFloorView),
+      themeMode:
+        input.settings?.themeMode === 'light' || input.settings?.themeMode === 'auto'
+          ? input.settings.themeMode
+          : 'dark',
     },
     machineTypes,
     categories,

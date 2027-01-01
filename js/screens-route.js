@@ -12,6 +12,7 @@ import {
 import {
   addFloorReminder,
   addLocationExpiration,
+  addNewMilkCarton,
   buildCategoryMap,
   buildItemMap,
   checkAllCategoryItems,
@@ -58,6 +59,7 @@ import {
   snoozeLowAlertUntilNextDay,
   stepLocationItemCount,
   toggleFloorReminderDone,
+  toggleNoteDone,
   toggleSupplyChecked,
   touchFloorInProgress,
   undoBatchAction,
@@ -339,8 +341,9 @@ function openAddMilkDateModal({
   floor,
   item,
   now,
-  activeRun = getDefaultRunId(now),
+  activeRun = 'daily',
   replaceMode = false,
+  addCartonMode = false,
   replaceExpirationId = null,
   commit,
   rerender,
@@ -368,17 +371,38 @@ function openAddMilkDateModal({
         .join('') +
       (otherSavedCount > 0
         ? `<div class="small muted">${otherSavedCount === 1 ? '1 other saved date stays unchanged.' : `${otherSavedCount} other saved dates stay unchanged.`}</div>`
+        : '') +
+      (addCartonMode
+        ? `<div class="small muted">Existing count &amp; date(s) stay saved so the older milk gets finished first.</div>`
         : '')
     : `<div class="small muted">No date saved yet</div>`;
 
   const isSnack = isRoughSnackItem(item);
+  const modalTitle = replaceMode
+    ? `Replace ${item.name} — ${formatLocationTitle(floor)}`
+    : addCartonMode
+    ? `Add ${item.name} Carton — ${formatLocationTitle(floor)}`
+    : `${item.name} — Expiration Date`;
+  const boxLabel = replaceMode
+    ? 'Current date (will be replaced)'
+    : addCartonMode
+    ? 'Keeping existing date(s)'
+    : isSnack
+    ? 'Current snack date'
+    : 'Current milk date';
+  const submitLabel = replaceMode
+    ? 'Save & Replace'
+    : addCartonMode
+    ? 'Add Carton (+1)'
+    : 'Save Date';
+
   openModal({
-    title: replaceMode ? `Replace ${item.name} — ${formatLocationTitle(floor)}` : `${item.name} — Expiration Date`,
+    title: modalTitle,
     bodyHtml: `
       <form id="milk-date-form" class="card-stack">
         <div class="current-date-box${hasExpired ? ' is-expired' : ''}">
           <div class="small muted" style="font-weight:600;text-transform:uppercase;font-size:0.72rem;letter-spacing:0.05em">
-            ${replaceMode ? 'Current date (will be replaced)' : isSnack ? 'Current snack date' : 'Current milk date'}
+            ${boxLabel}
           </div>
           ${currentDatesHtml}
         </div>
@@ -392,7 +416,7 @@ function openAddMilkDateModal({
         </div>
 
         <div class="field">
-          <label class="field-label" for="md-date-input">${replaceMode ? 'New expiration date' : 'Expiration date'}</label>
+          <label class="field-label" for="md-date-input">${replaceMode || addCartonMode ? 'New carton expiration date' : 'Expiration date'}</label>
           <div class="date-input-combo">
             <input
               id="md-date-input"
@@ -411,7 +435,7 @@ function openAddMilkDateModal({
           <div id="md-date-preview" class="small muted"></div>
         </div>
 
-        <button type="submit" class="btn btn-primary btn-block">${replaceMode ? 'Save & Replace' : 'Save Date'}</button>
+        <button type="submit" class="btn btn-primary btn-block">${submitLabel}</button>
       </form>
     `,
     onMount(modalRoot, close) {
@@ -480,6 +504,35 @@ function openAddMilkDateModal({
           rerender();
           showToastWithAction(
             `Replaced ${item.name} • ${formatLocalDate(dateVal)}`,
+            'Undo',
+            async () => {
+              undoBatchAction(state, res.undoSnapshot);
+              await commit();
+              rerender();
+              showToast('Undone');
+            }
+          );
+          return;
+        }
+
+        if (addCartonMode) {
+          const res = addNewMilkCarton(state, floor.id, item.id, dateVal, 1, new Date());
+          if (!res) {
+            showToast('Please enter a valid expiration date');
+            return;
+          }
+          recordActionHistory(
+            state,
+            `${floor.name} — Added ${item.name} carton (${formatLocalDate(dateVal)})`,
+            res.undoSnapshot,
+            new Date()
+          );
+          touchFloorInProgress(state, floor.id, activeRun, new Date());
+          await commit();
+          close();
+          rerender();
+          showToastWithAction(
+            `Added ${item.name} (${formatAmount(res.newCount, 'count')} total) • ${formatLocalDate(dateVal)}`,
             'Undo',
             async () => {
               undoBatchAction(state, res.undoSnapshot);
@@ -729,7 +782,8 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
           </div>
           <div class="btn-row">
             <button type="button" class="btn btn-secondary btn-compact" style="flex:1" id="mm-out">Out (0)</button>
-            <button type="button" class="btn btn-primary btn-compact" style="flex:1.4" id="mm-full">Full (${escapeHtml(formatAmount(entry.activeTarget, 'count'))}) ✓</button>
+            <button type="button" class="btn btn-secondary btn-compact" style="flex:1.15" id="mm-add-carton">+ Add Carton</button>
+            <button type="button" class="btn btn-primary btn-compact" style="flex:1" id="mm-full">Full ✓</button>
           </div>
         </div>
 
@@ -902,6 +956,20 @@ function openMilkMenuModal({ state, floor, item, activeRun, commit, rerender }) 
               showToast('Undone');
             }
           );
+        });
+
+        modalRoot.querySelector('#mm-add-carton')?.addEventListener('click', () => {
+          close();
+          openAddMilkDateModal({
+            state,
+            floor,
+            item,
+            now: new Date(),
+            activeRun,
+            addCartonMode: true,
+            commit,
+            rerender,
+          });
         });
 
         modalRoot.querySelector('#mm-add-date').addEventListener('click', () => {
@@ -1849,18 +1917,17 @@ export function renderFloorsScreen({
 
   return {
     title: 'Floors',
-    subtitle: `${progress.doneCount} of ${activeFloors.length} done • ${runMeta.shortLabel}`,
+    subtitle: `${progress.doneCount} of ${activeFloors.length} done`,
     html: `
       ${after3BannerHtml}
-      ${renderRunSwitcherHtml(activeRun)}
       ${
         resumeFloor
           ? `
             <button type="button" class="hero-cta-btn" id="btn-continue-route" data-open-floor="${escapeHtml(resumeFloor.id)}">
               <span>${
                 progress.doneCount >= progress.totalActive && progress.totalActive > 0
-                  ? `Run complete — Open ${escapeHtml(resumeFloor.name)}`
-                  : `Continue ${escapeHtml(runMeta.shortLabel)} Walk • ${escapeHtml(resumeFloor.name)}`
+                  ? `All done — Open ${escapeHtml(resumeFloor.name)}`
+                  : `Continue Walk • ${escapeHtml(resumeFloor.name)}`
               }</span>
               <span aria-hidden="true">→</span>
             </button>
@@ -1871,9 +1938,6 @@ export function renderFloorsScreen({
       ${inactiveNoteHtml}
     `,
     bind(root) {
-      root.querySelectorAll('[data-select-run]').forEach((btn) => {
-        btn.addEventListener('click', () => setActiveRun(btn.dataset.selectRun));
-      });
       root.querySelectorAll('[data-open-floor]').forEach((btn) => {
         btn.addEventListener('click', () => navigate(`floor:${btn.dataset.openFloor}`));
       });
@@ -2014,7 +2078,7 @@ export function renderFloorDetailScreen({
     </div>
   `;
 
-  // 1) Milk Picture Grid + Check all (excludes rough snacks, which render in Snacks section)
+  // 1) Milk: Dates-first native inset list in minimalView (or classic grid if minimalView is turned off)
   const milkInfos = enabledAll.filter((x) => {
     if (!isMilkItem(x.item)) return false;
     if (activeFilter === 'needs') return x.needsAttention;
@@ -2026,7 +2090,93 @@ export function renderFloorDetailScreen({
 
   const milkGridSectionHtml =
     milkInfos.length > 0
-      ? `
+      ? minimalView
+        ? `
+          <section class="card-stack" data-testid="milk-dates-list">
+            <div class="section-header-row">
+              <h3 class="section-heading" style="margin:0">MILK • DATES FIRST</h3>
+              ${
+                uncountedMilkIds.length > 0
+                  ? `<button type="button" class="section-link-btn" data-check-all-items="${escapeHtml(uncountedMilkIds.join(','))}" data-check-all-label="Milks">All Full</button>`
+                  : `<span class="small muted">All counted</span>`
+              }
+            </div>
+            <div class="inset-glass-list">
+              ${milkInfos
+                .map(({ item, entry, status, isSnoozed }) => {
+                  const isOut = status === 'out';
+                  let qtyLabel = '—';
+                  let qtyTone = 'gray';
+                  if (status === 'out') {
+                    qtyLabel = 'OUT';
+                    qtyTone = 'purple';
+                  } else if (status === 'low') {
+                    qtyLabel = `${formatAmount(entry.activeCount, 'count')}`;
+                    qtyTone = 'orange';
+                  } else if (status === 'ok') {
+                    const cnt = formatAmount(entry.activeCount, 'count');
+                    qtyLabel = entry.activeCount === 1 ? '1 jug' : `${cnt}`;
+                    qtyTone = 'green';
+                  }
+
+                  const itemExps = (floor.expirations || [])
+                    .filter((e) => e.itemId === item.id)
+                    .sort((a, b) => a.date.localeCompare(b.date));
+
+                  const dateChipsHtml = itemExps
+                    .map((exp) => {
+                      const cls = classifyExpiration(exp.date, expiringSoonDays, now);
+                      const shortDate = formatLocalDate(exp.date).replace(/,\s*\d{4}$/, '');
+                      let tone = 'gray';
+                      let suffix = '';
+                      if (cls?.status === 'expired') {
+                        tone = 'red';
+                        suffix = ' • Exp';
+                      } else if (cls?.status === 'expiring_soon') {
+                        tone = 'orange';
+                        suffix = cls.isWeekend ? ' • Wknd' : ` • ${Math.max(0, cls.daysLeft)}d`;
+                      } else if (cls && Number.isFinite(cls.daysLeft)) {
+                        suffix = ` • ${cls.daysLeft}d`;
+                      }
+                      return `<span class="lg-date-chip tone-${tone}">${escapeHtml(shortDate + suffix)}</span>`;
+                    })
+                    .join('');
+
+                  const hintHtml = isOut
+                    ? `<span class="small muted">No carton • Tap + Add</span>`
+                    : itemExps.length === 0
+                    ? `<span class="small muted">No date saved</span>`
+                    : '';
+
+                  const snoozeMini = status === 'low' && isSnoozed ? `<span class="lg-date-chip tone-gray">Skipped</span>` : '';
+
+                  return `
+                    <div class="milk-date-row${isOut ? ' is-out' : ''}" data-milk-row="${escapeHtml(item.id)}">
+                      <button type="button" class="milk-date-main" data-open-milk="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
+                        <span class="milk-row-thumb">${getMilkGraphicHtml(item, 36)}</span>
+                        <span class="milk-date-mid">
+                          <span class="milk-date-title-line">
+                            <span class="milk-date-name">${escapeHtml(item.name)}</span>
+                            <span class="lg-qty-pill tone-${qtyTone}">${escapeHtml(qtyLabel)}</span>
+                            ${snoozeMini}
+                          </span>
+                          <span class="milk-date-chips-line">${dateChipsHtml}${hintHtml}</span>
+                        </span>
+                      </button>
+                      <button type="button" class="milk-add-chip-btn" data-add-milk-carton="${escapeHtml(item.id)}" aria-label="Add new ${escapeHtml(item.name)} carton">+ Add</button>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          </section>
+          <button type="button" class="out-everywhere-pill" id="btn-out-everywhere-floor" data-testid="btn-out-everywhere-floor">
+            <span class="oe-icon">${ICONS.ban}</span>
+            <span>Mark an item out everywhere</span>
+            <span aria-hidden="true">${ICONS.chevron}</span>
+          </button>
+        `
+        : `
         <section class="card-stack">
           <div class="section-header-row">
             <h3 class="section-heading" style="margin:0">Milks (${milkInfos.length})</h3>
@@ -2086,61 +2236,9 @@ export function renderFloorDetailScreen({
       `
       : '';
 
-  // 2) Floor Reminders & Needed + Check all
-  const sortedReminders = getSortedFloorReminders(floor).filter((rem) => {
-    if (activeFilter === 'needs') return !rem.done;
-    return true;
-  });
-
-  const remindersSectionHtml =
-    minimalView && sortedReminders.length === 0
-      ? `
-        <div class="minimal-reminder-bar" data-testid="floor-reminders">
-          <button type="button" class="date-add-btn" id="btn-add-reminder">+ Reminder</button>
-        </div>
-      `
-      : `
-    <section class="card card-stack" data-testid="floor-reminders">
-      <div class="section-header-row">
-        <h3 class="section-heading" style="margin:0">Reminders &amp; Needed (${openReminders.length})</h3>
-        <div style="display:flex;align-items:center;gap:6px">
-          ${
-            openReminders.length > 0
-              ? `<button type="button" class="check-all-btn" id="btn-check-all-reminders">Check all ✓</button>`
-              : ''
-          }
-          <button type="button" class="date-add-btn" id="btn-add-reminder">+ Add</button>
-        </div>
-      </div>
-      ${
-        sortedReminders.length
-          ? sortedReminders
-              .map((rem) => {
-                const cls = rem.done
-                  ? 'is-done'
-                  : rem.priority === 'now'
-                  ? 'is-now'
-                  : rem.priority === 'wait'
-                  ? 'is-wait'
-                  : 'is-next';
-                return `
-                  <div class="reminder-row ${cls}">
-                    <button type="button" class="supply-check-tap" data-rem-done="${escapeHtml(rem.id)}" aria-label="Toggle reminder ${escapeHtml(rem.text)}">
-                      <span class="supply-circle" style="${rem.done ? 'background:var(--green);border-color:var(--green);color:#fff' : ''}">${rem.done ? '✓' : ''}</span>
-                    </button>
-                    <button type="button" class="supply-main-btn" data-rem-menu="${escapeHtml(rem.id)}">
-                      <span class="reminder-text" style="font-weight:600;font-size:0.95rem">${escapeHtml(rem.text)}</span>
-                      ${reminderPriorityBadgeHtml(rem)}
-                    </button>
-                    <button type="button" class="date-del-x" data-rem-del="${escapeHtml(rem.id)}" aria-label="Delete reminder">×</button>
-                  </div>
-                `;
-              })
-              .join('')
-          : `<div class="small muted">No reminders on this floor yet.</div>`
-      }
-    </section>
-  `;
+  // 2) Floor Reminders & Needed (OPEN ONLY — fulfilled/checked items leave this list immediately!)
+  const openOnlyReminders = getSortedFloorReminders(floor).filter((rem) => !rem.done);
+  const floorOpenNotesTop = (state.notes || []).filter((n) => n.locationId === floor.id && !n.done);
 
   // 3) Supplies & Snacks Checklist + Check all on EVERY category
   const renderSupplyRowsHtml = (catItems, isWeeklyGroup = false) =>
@@ -2202,9 +2300,72 @@ export function renderFloorDetailScreen({
       cat.id === 'cat-snacks' ||
       (catItemsRaw.length > 0 && catItemsRaw.some((it) => isRoughSnackItem(it) || Boolean(getSnackPhotoKey(it))));
 
-    // Minimal chat-first mode: skip manual checkboxes for Sugar, Supplies, Tableware, Powders, Espresso, Water, Tea, Straws
-    // Keep Milk, Flavia/Nespresso Pods, and 2130 Snacks intact! Show only flagged items directly.
-    if (minimalView && !isPodCategoryRow && !isSnackCatRaw && catItemsRaw.length > 0) {
+    // Minimal Liquid Glass mode:
+    // - Hide Sugar, Supplies, Tableware, Powders, Espresso, Water, Tea, Straws, AND Nespresso pods!
+    // - Keep Date-first Milk rows, compact Flavia strip, and 2130 Snacks!
+    // - Any flagged item from ANY hidden category surfaces at the TOP in Needed & Reminders.
+    if (minimalView && !isSnackCatRaw && catItemsRaw.length > 0) {
+      if (isPodCategoryRow) {
+        const flaviaOnly = catItemsRaw.filter((it) => getPodBrand(it) === 'flavia');
+        const hiddenPodItems = catItemsRaw.filter((it) => getPodBrand(it) !== 'flavia');
+        for (const it of hiddenPodItems) {
+          const info = enabledById.get(it.id);
+          if (info && (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait')) {
+            minimalFlaggedInfos.push(info);
+          }
+        }
+        for (const it of flaviaOnly) {
+          const info = enabledById.get(it.id);
+          if (info && (info.cStatus === 'now' || info.cStatus === 'next' || info.cStatus === 'wait')) {
+            minimalFlaggedInfos.push(info);
+          }
+        }
+        if (hiddenPodItems.length > 0 && activeFilter === 'all') {
+          minimalManualGroups.push({
+            cat: { id: 'cat-nespresso-hidden', name: 'Nespresso Pods' },
+            items: getSortedChecklistItems(floor, hiddenPodItems, now),
+          });
+          minimalManualCount += hiddenPodItems.length;
+        }
+        if (flaviaOnly.length > 0) {
+          const flaviaOrder = new Map(FLAVIA_POD_ITEM_IDS.map((id, idx) => [id, idx]));
+          const sortedFlavia = [...flaviaOnly].sort(
+            (a, b) => (flaviaOrder.get(a.id) ?? 99) - (flaviaOrder.get(b.id) ?? 99)
+          );
+          regularSections.push(`
+            <section class="card-stack" data-testid="flavia-pods-grid">
+              <div class="section-header-row">
+                <h3 class="section-heading" style="margin:0">FLAVIA PODS</h3>
+                <span class="small muted">Visual check • tap if needed</span>
+              </div>
+              <div class="pod-strip-grid">
+                ${sortedFlavia
+                  .map((item) => {
+                    const { cStatus } = enabledById.get(item.id);
+                    const isFlag = cStatus === 'now' || cStatus === 'next' || cStatus === 'wait';
+                    const flagCls = cStatus === 'now' ? ' is-now' : cStatus === 'wait' ? ' is-wait' : isFlag ? ' is-next' : '';
+                    const shortLabel = item.name
+                      .replace(/^Peet's\s+/i, '')
+                      .replace(/^Alterra\s+/i, '')
+                      .replace(/^Starbucks\s+/i, '')
+                      .replace(/^Lavazza\s+/i, '')
+                      .replace(/^Bright\s+/i, '');
+                    return `
+                      <button type="button" class="glass-pod-mini${flagCls}" data-open-supply="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)}">
+                        ${isFlag ? `<span class="mini-flag-dot tone-${escapeHtml(cStatus)}"></span>` : ''}
+                        ${getPodGraphicHtml(item, 36)}
+                        <span class="pod-mini-label">${escapeHtml(shortLabel)}</span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </section>
+          `);
+        }
+        continue;
+      }
+
       for (const item of catItemsRaw) {
         const info = enabledById.get(item.id);
         if (!info || !isVisualCheckMinimalItem(item)) continue;
@@ -2540,59 +2701,120 @@ export function renderFloorDetailScreen({
     `;
   }
 
-  let minimalSuppliesHtml = '';
-  if (minimalView && minimalFlaggedInfos.length > 0) {
-    const rankOrder = { now: 1, next: 2, wait: 3 };
-    minimalFlaggedInfos.sort((a, b) => (rankOrder[a.cStatus] || 9) - (rankOrder[b.cStatus] || 9));
-    minimalSuppliesHtml += `
-      <section class="card-stack" data-testid="flagged-supplies-section">
-        <h3 class="section-heading" style="margin:0">Needed Supplies (${minimalFlaggedInfos.length})</h3>
-        <div class="clean-list-card">
-          ${minimalFlaggedInfos
-            .map((info) => {
-              const rowCls =
-                info.cStatus === 'now' ? 'is-now' : info.cStatus === 'wait' ? 'is-wait' : 'is-next';
-              return `
-                <div class="supply-row ${rowCls}">
-                  <button type="button" class="supply-main-btn" data-open-supply="${escapeHtml(info.item.id)}">
-                    <span class="supply-name">${escapeHtml(info.item.name)}</span>
-                    ${supplyStatusBadgeHtml(info.cStatus, info.entry, false)}
-                  </button>
-                  <button type="button" class="btn btn-compact alert-fulfill-btn" data-quick-fill-supply="${escapeHtml(info.item.id)}">✓ Filled</button>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-      </section>
-    `;
-  }
+  // Combined top NEEDED & REMINDERS section (ONLY open items — fulfilled items vanish immediately!)
+  const rankOrder = { now: 1, next: 2, wait: 3 };
+  const sortedFlaggedSupplies = [...minimalFlaggedInfos].sort(
+    (a, b) => (rankOrder[a.cStatus] || 9) - (rankOrder[b.cStatus] || 9)
+  );
+  const topNeededCount =
+    openOnlyReminders.length +
+    floorOpenNotesTop.length +
+    (minimalView ? sortedFlaggedSupplies.length : 0);
 
+  const combinedFlaggedHtml = minimalView
+    ? sortedFlaggedSupplies
+        .map((info) => {
+          const rowCls = info.cStatus === 'now' ? 'is-now' : info.cStatus === 'wait' ? 'is-wait' : 'is-next';
+          return `
+            <div class="need-inset-row ${rowCls}" data-testid="flagged-supply-row">
+              <button type="button" class="supply-check-tap" data-quick-fill-supply="${escapeHtml(info.item.id)}" aria-label="Mark ${escapeHtml(info.item.name)} filled">
+                <span class="supply-circle"></span>
+              </button>
+              <button type="button" class="supply-main-btn" data-open-supply="${escapeHtml(info.item.id)}">
+                <span class="supply-name">${escapeHtml(info.item.name)}</span>
+                ${supplyStatusBadgeHtml(info.cStatus, info.entry, false)}
+              </button>
+            </div>
+          `;
+        })
+        .join('')
+    : '';
+
+  const openRemindersRowsHtml = openOnlyReminders
+    .map((rem) => {
+      const cls = rem.priority === 'now' ? 'is-now' : rem.priority === 'wait' ? 'is-wait' : 'is-next';
+      return `
+        <div class="need-inset-row ${cls}">
+          <button type="button" class="supply-check-tap" data-rem-done="${escapeHtml(rem.id)}" aria-label="Fulfill reminder ${escapeHtml(rem.text)}">
+            <span class="supply-circle"></span>
+          </button>
+          <button type="button" class="supply-main-btn" data-rem-menu="${escapeHtml(rem.id)}">
+            <span class="reminder-text" style="font-weight:600;font-size:0.95rem">${escapeHtml(rem.text)}</span>
+            ${reminderPriorityBadgeHtml(rem)}
+          </button>
+          <button type="button" class="date-del-x" data-rem-del="${escapeHtml(rem.id)}" aria-label="Delete reminder">×</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  const floorNotesRowsHtml = floorOpenNotesTop
+    .map(
+      (n) => `
+        <div class="need-inset-row">
+          <button type="button" class="supply-check-tap" data-toggle-floor-note="${escapeHtml(n.id)}" aria-label="Complete note ${escapeHtml(n.text)}">
+            <span class="supply-circle"></span>
+          </button>
+          <button type="button" class="supply-main-btn" id="btn-floor-note-open-${escapeHtml(n.id)}" data-go-notes-tab="1">
+            <span class="supply-name">${escapeHtml(n.text)}</span>
+            <span class="pill pill-wait">Note</span>
+          </button>
+        </div>
+      `
+    )
+    .join('');
+
+  const remindersSectionHtml =
+    minimalView && topNeededCount === 0
+      ? `
+        <div class="minimal-reminder-bar" data-testid="floor-reminders">
+          <button type="button" class="section-link-btn" id="btn-add-reminder">+ Add reminder or note</button>
+        </div>
+      `
+      : `
+        <section class="card-stack" data-testid="floor-reminders">
+          <div class="section-header-row">
+            <h3 class="section-heading" style="margin:0">NEEDED &amp; REMINDERS (${topNeededCount})</h3>
+            <div style="display:flex;align-items:center;gap:10px">
+              ${
+                openOnlyReminders.length > 1
+                  ? `<button type="button" class="section-link-btn" id="btn-check-all-reminders">Clear all</button>`
+                  : ''
+              }
+              <button type="button" class="section-link-btn" id="btn-add-reminder">+ Add</button>
+            </div>
+          </div>
+          <div class="inset-glass-list" data-testid="flagged-supplies-section">
+            ${combinedFlaggedHtml}${openRemindersRowsHtml}${floorNotesRowsHtml}
+          </div>
+        </section>
+      `;
+
+  let minimalSuppliesHtml = '';
   if (minimalView && minimalManualCount > 0 && activeFilter === 'all') {
     const isSuppliesExpanded = expandedSuppliesFloorIds.has(floor.id);
     minimalSuppliesHtml += `
-      <section class="card card-stack manual-supplies-card" data-testid="manual-supplies-card">
-        <button type="button" class="manual-supplies-toggle" data-toggle-supplies-card="${escapeHtml(floor.id)}">
-          <span>
-            <strong>Manual supply list (${minimalManualCount})</strong>
-            <span class="small muted" style="display:block">Use chat box to flag cups, sugar, espresso &amp; more — or tap here</span>
-          </span>
-          <span class="btn btn-secondary btn-compact">${isSuppliesExpanded ? 'Hide' : 'Show'}</span>
+      <section class="card-stack" data-testid="manual-supplies-card">
+        <button type="button" class="disclosure-glass-pill" data-toggle-supplies-card="${escapeHtml(floor.id)}">
+          <span>All sugars, Nespresso &amp; supplies (${minimalManualCount})</span>
+          <span class="small muted">${isSuppliesExpanded ? 'Hide' : 'Show ›'}</span>
         </button>
         ${
           isSuppliesExpanded
             ? `
-              <div class="espresso-schedule-body">
+              <div class="inset-glass-list" style="padding:12px">
+                <div class="card-stack">
                 ${minimalManualGroups
                   .map(
                     ({ cat, items: grpItems }) => `
                       <div class="card-stack">
-                        <div class="small muted" style="font-weight:600">${escapeHtml(cat.name)}</div>
+                        <div class="small muted" style="font-weight:700">${escapeHtml(cat.name)}</div>
                         <div class="clean-list-card">${renderSupplyRowsHtml(grpItems, false)}</div>
                       </div>
                     `
                   )
                   .join('')}
+                </div>
               </div>
             `
             : ''
@@ -2601,23 +2823,11 @@ export function renderFloorDetailScreen({
     `;
   }
 
-  const floorOpenNotes = (state.notes || []).filter((n) => n.locationId === floor.id && !n.done);
-  const floorTaggedNotesHtml = floorOpenNotes.length
-    ? `
-      <div class="card-stack" style="gap:6px;padding-top:6px;border-top:1px solid var(--border)">
-        <div class="small muted" style="font-weight:600">Saved Notes (${floorOpenNotes.length})</div>
-        ${floorOpenNotes
-          .map((n) => `<div class="small">• ${escapeHtml(n.text)}</div>`)
-          .join('')}
-      </div>
-    `
-    : '';
-
   let categoriesHtml = regularSections.join('') + minimalSuppliesHtml + flaggedEspressoHtml + specialEspressoCardHtml;
   if (!milkGridSectionHtml && !categoriesHtml) {
     categoriesHtml =
       activeFilter === 'needs'
-        ? `<div class="banner banner-green"><div class="banner-title">Everything checked!</div><div class="small">All items for this run on this floor are handled.</div></div>`
+        ? `<div class="banner banner-green"><div class="banner-title">Everything checked!</div><div class="small">All items on this floor are handled.</div></div>`
         : `<div class="card">No items enabled on this floor yet.</div>`;
   }
 
@@ -2634,18 +2844,18 @@ export function renderFloorDetailScreen({
 
   return {
     title: formatLocationTitle(floor),
-    subtitle: `${stopLabel} • ${summary.checkedCount}/${summary.totalCountable} checked${cartSubtitle}${statusSubtitle}`,
+    subtitle: `${stopLabel}${cartSubtitle}${statusSubtitle}`,
     backTo: 'floors',
-    headerActionHtml: `<button type="button" class="btn btn-secondary btn-compact" id="btn-floor-tools" aria-label="Floor options">•••</button>`,
+    headerActionHtml: `<button type="button" class="glass-header-pill-btn" id="btn-floor-tools" aria-label="Floor options">•••</button>`,
     html: `
       ${after3BannerHtml}
       ${completedBannerHtml}
       ${floorPagerHtml}
       ${pinnedNoteHtml}
-      ${filterBarHtml}
+      ${minimalView ? '' : filterBarHtml}
 
-      ${milkGridSectionHtml}
       ${remindersSectionHtml}
+      ${milkGridSectionHtml}
       ${categoriesHtml}
 
       <div class="route-action-bar">
@@ -2655,12 +2865,11 @@ export function renderFloorDetailScreen({
 
       <section class="card card-stack">
         <div class="section-header-row" style="padding:0">
-          <label class="field-label" for="floor-notes-box" style="margin:0">Floor Notes</label>
-          <button type="button" class="btn btn-secondary btn-compact" id="btn-floor-open-notes">All Notes ›</button>
+          <label class="field-label" for="floor-notes-box" style="margin:0">Floor Info Notes</label>
+          <button type="button" class="section-link-btn" id="btn-floor-open-notes">All Notes ›</button>
         </div>
         <textarea id="floor-notes-box" class="textarea" placeholder="Add notes about keys, cabinet layout, or timing...">${escapeHtml(floor.notes)}</textarea>
         <div id="floor-notes-updated" class="small muted">${escapeHtml(notesLastEdited)}</div>
-        ${floorTaggedNotesHtml}
       </section>
     `,
     bind(root) {
@@ -2932,6 +3141,58 @@ export function renderFloorDetailScreen({
         });
       });
 
+      root.querySelectorAll('[data-add-milk-carton]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = itemMap.get(btn.dataset.addMilkCarton);
+          if (item) {
+            openAddMilkDateModal({
+              state,
+              floor,
+              item,
+              now: new Date(),
+              activeRun,
+              addCartonMode: true,
+              commit,
+              rerender,
+            });
+          }
+        });
+      });
+
+      root.querySelector('#btn-out-everywhere-floor')?.addEventListener('click', () => {
+        openMarkItemFullyOutModal({ state, commit, rerender });
+      });
+
+      root.querySelectorAll('[data-toggle-floor-note]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const scrollY = window.scrollY;
+          const note = (state.notes || []).find((n) => n.id === btn.dataset.toggleFloorNote);
+          if (!note) return;
+          const prevDone = Boolean(note.done);
+          const prevDoneAt = note.doneAt || null;
+          toggleNoteDone(state, note.id, new Date());
+          recordActionHistory(
+            state,
+            `Completed note: ${note.text.slice(0, 36)}`,
+            { kind: 'note_toggle', noteId: note.id, prevDone, prevDoneAt },
+            new Date()
+          );
+          await commit();
+          rerender();
+          window.scrollTo(0, scrollY);
+          showToastWithAction('Note fulfilled', 'Undo', async () => {
+            toggleNoteDone(state, note.id, new Date());
+            await commit();
+            rerender();
+            window.scrollTo(0, scrollY);
+          });
+        });
+      });
+
+      root.querySelectorAll('[data-go-notes-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => navigate('notes'));
+      });
+
       root.querySelectorAll('[data-open-snack]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const item = itemMap.get(btn.dataset.openSnack);
@@ -3040,10 +3301,28 @@ export function renderFloorDetailScreen({
       root.querySelectorAll('[data-rem-done]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const scrollY = window.scrollY;
-          toggleFloorReminderDone(state, floor.id, btn.dataset.remDone, new Date());
+          const remId = btn.dataset.remDone;
+          const rem = (floor.reminders || []).find((r) => r.id === remId);
+          if (!rem) return;
+          const prevDone = Boolean(rem.done);
+          const prevDoneAt = rem.doneAt || null;
+          toggleFloorReminderDone(state, floor.id, remId, new Date());
+          const undoSnap = {
+            kind: 'multi_reminders',
+            locationId: floor.id,
+            prevStates: [{ id: rem.id, done: prevDone, doneAt: prevDoneAt }],
+          };
+          recordActionHistory(state, `${floor.name} — Fulfilled "${rem.text}"`, undoSnap, new Date());
           await commit();
           rerender();
           window.scrollTo(0, scrollY);
+          showToastWithAction(`Fulfilled "${rem.text}"`, 'Undo', async () => {
+            undoBatchAction(state, undoSnap);
+            await commit();
+            rerender();
+            window.scrollTo(0, scrollY);
+            showToast('Undone');
+          });
         });
       });
       root.querySelectorAll('[data-rem-menu]').forEach((btn) => {
@@ -3440,6 +3719,11 @@ export function renderAlertsScreen({
                               : ''
                           }
                           ${
+                            row.addCartonMilkId
+                              ? `<button type="button" class="btn btn-secondary btn-compact alert-action-btn" data-add-carton="${escapeHtml(row.locationId)}::${escapeHtml(row.addCartonMilkId)}">+ Add</button>`
+                              : ''
+                          }
+                          ${
                             row.priorityTargetId
                               ? `<button type="button" class="btn btn-secondary btn-compact alert-action-btn" data-change-priority="${escapeHtml(row.priorityTargetId)}">Priority</button>`
                               : ''
@@ -3544,6 +3828,7 @@ export function renderAlertsScreen({
       locationId: a.location.id,
       milkItemId: a.source === 'shelf' ? a.item.id : '',
       replaceMilkId: a.source === 'shelf' ? a.item.id : '',
+      addCartonMilkId: a.source === 'shelf' && !isRoughSnackItem(a.item) ? a.item.id : '',
       replaceExpirationId: a.source === 'shelf' ? a.expiration.id : '',
       title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
       sub: [
@@ -3576,6 +3861,7 @@ export function renderAlertsScreen({
         locationId: a.location.id,
         milkItemId: a.source === 'shelf' ? a.item.id : '',
         replaceMilkId: a.source === 'shelf' ? a.item.id : '',
+        addCartonMilkId: a.source === 'shelf' && !isRoughSnackItem(a.item) ? a.item.id : '',
         replaceExpirationId: a.source === 'shelf' ? a.expiration.id : '',
         title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
         sub: [
@@ -3640,6 +3926,7 @@ export function renderAlertsScreen({
         locationId: a.location.id,
         milkItemId: a.item.id,
         replaceMilkId: isSnack ? '' : a.item.id,
+        addCartonMilkId: isSnack ? '' : a.item.id,
         fulfillTargetId: tid,
         fulfillLabel: '✓ Full',
         title: `${formatLocationTitle(a.location)} — ${a.item.name}`,
@@ -3845,6 +4132,25 @@ export function renderAlertsScreen({
                 activeRun,
                 replaceMode: true,
                 replaceExpirationId: expId || null,
+                commit,
+                rerender,
+              });
+            }
+          });
+        });
+        resultsEl.querySelectorAll('[data-add-carton]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const [locId, itemId] = btn.dataset.addCarton.split('::');
+            const floor = state.locations.find((l) => l.id === locId);
+            const item = state.items.find((i) => i.id === itemId);
+            if (floor && item) {
+              openAddMilkDateModal({
+                state,
+                floor,
+                item,
+                now: new Date(),
+                activeRun,
+                addCartonMode: true,
                 commit,
                 rerender,
               });

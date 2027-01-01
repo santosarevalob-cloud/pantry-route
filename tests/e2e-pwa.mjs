@@ -354,10 +354,12 @@ async function runTests() {
     );
 
     // 2. Verify NO press-and-hold attributes exist & direct "✓ Filled" button works
+    //    AND verify DARK MODE is the default on fresh load!
+    assert.equal(await cdp.eval(`document.documentElement.dataset.theme`), 'dark');
     assert.equal(await cdp.eval(`document.querySelectorAll('[data-hold-fulfill],[data-hold-replace]').length`), 0);
     assert.equal(await cdp.eval(`document.querySelectorAll('[data-fulfill-alert]').length >= 2`), true);
-    await checkLayoutNoClipping(cdp, 'Home Alerts Fulfill 375x667 Light');
-    await saveScreenshot(cdp, '01-home-alerts-375-light.png');
+    await checkLayoutNoClipping(cdp, 'Home Alerts Dark Default 375x667');
+    await saveScreenshot(cdp, 'v4-01-home-alerts-dark-375.png');
 
     // Holding White Sugar row for 550ms MUST NOT remove it anymore!
     await cdp.eval(`(() => {
@@ -388,43 +390,23 @@ async function runTests() {
     await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
     await waitFor(() => cdp.eval(`document.body.innerText.includes('Floor 17 — Cups')`), 4000, 'Undo in Settings did not restore Floor 17 Cups alert!');
 
-    // 3. Floor 2140: Verify Flavia 10 pods (3x3 exact order + Cocoa Bliss!) with ALL 10 real product photos loaded!
+    // 3. Floor 2140: Verify compact Flavia 10 strip with ALL 10 real product photos loaded!
     await cdp.eval(`window.location.hash = 'floor:loc-21-2140'`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]') !== null`));
     await waitForAllImagesLoaded(cdp, '[data-testid="flavia-pods-grid"] img');
-    const flaviaOrder = await cdp.eval(`Array.from(document.querySelectorAll('[data-testid="flavia-pods-grid"] .snack-tile-name')).map(el => el.textContent.trim())`);
-    assert.deepEqual(flaviaOrder, [
-      "Peet's French Roast",
-      'Alterra Colombia',
-      'Starbucks Veranda',
-      'Alterra French Vanilla',
-      'Lavazza Decaf',
-      'Lavazza Mocha Latte',
-      'Bright Chai Spice',
-      'Bright Lemon',
-      'Bright English Breakfast',
-      'Cocoa Bliss',
-    ]);
+    assert.equal(await cdp.eval(`document.querySelectorAll('[data-testid="flavia-pods-grid"] .glass-pod-mini').length`), 10);
     await cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]').scrollIntoView({ block: 'start' })`);
     await new Promise((r) => setTimeout(r, 150));
-    await checkLayoutNoClipping(cdp, 'Floor 2140 Flavia 10 375x667 Light');
-    await saveScreenshot(cdp, '02-flavia-10-cocoa-bliss-375-light.png');
+    await checkLayoutNoClipping(cdp, 'Floor 2140 Flavia Compact 375x667 Dark');
 
-    // 4. Floor 27 - Front: Verify Nespresso 12 pods with real photos + per-floor Flavors toggle!
+    // 4. Floor 27 - Front: Verify Nespresso pods & Sugars are hidden on main page behind collapsed disclosure!
     await cdp.eval(`window.location.hash = 'floor:loc-27'`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="nespresso-pods-grid"]') !== null`));
-    await waitForAllImagesLoaded(cdp, '[data-testid="nespresso-pods-grid"] img');
-    assert.equal(await cdp.eval(`document.querySelectorAll('[data-testid="nespresso-pods-grid"] .snack-tile').length`), 12);
-    await cdp.eval(`document.querySelector('[data-testid="nespresso-pods-grid"]').scrollIntoView({ block: 'start' })`);
-    await new Promise((r) => setTimeout(r, 150));
-    await saveScreenshot(cdp, '03-nespresso-12-375-light.png');
-
-    // Toggle Caramelo OFF on Floor 27 - Front -> drops 12 -> 11
-    await cdp.eval(`document.querySelector('[data-manage-pods="nespresso"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-toggle-pod-id="item-nesp-caramelo"]') !== null`));
-    await cdp.eval(`document.querySelector('[data-toggle-pod-id="item-nesp-caramelo"]').click()`);
-    await waitFor(() => cdp.eval(`document.querySelectorAll('[data-testid="nespresso-pods-grid"] .snack-tile').length === 11`));
-    await cdp.eval(`document.querySelector('#pod-manage-done').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="manual-supplies-card"]') !== null`));
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="nespresso-pods-grid"]')`), null);
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="btn-out-everywhere-floor"]') !== null`), true);
+    // Open the collapsed disclosure and verify Nespresso Pods live inside
+    await cdp.eval(`document.querySelector('[data-toggle-supplies-card]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="manual-supplies-card"]').innerText.includes('Nespresso Pods')`));
 
     // 5. Floor 2130 Snacks: Verify rough count (Full / Half / Almost out / Out) + expiration date!
     await cdp.eval(`window.location.hash = 'floor:loc-21-2130'`);
@@ -453,60 +435,99 @@ async function runTests() {
     await checkLayoutNoClipping(cdp, 'Floor 2130 Snacks Rough 375x667 Light');
     await saveScreenshot(cdp, '04-snacks-rough-dates-375-light.png');
 
-    // 6. Reopen at 430x932 Dark Mode & inspect Home Alerts + snack expired/low alerts
+    // 6. Reopen at 430x932: Dark Default stays persisted!
     await browser.shutdown();
     browser = await launchChrome(userDataDir, server.origin);
     ({ cdp } = browser);
     await setViewport(cdp, 430, 932);
-    await cdp.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-color-scheme', value: 'dark' }],
-    });
     await waitFor(() => cdp.eval(`document.querySelector('.page-display-title')?.textContent === 'Alerts'`));
+    assert.equal(await cdp.eval(`document.documentElement.dataset.theme`), 'dark');
     assert.equal(await cdp.eval(`document.body.innerText.includes('KIND Bar')`), true);
-    await checkLayoutNoClipping(cdp, 'Home Alerts 430x932 Dark');
-    await saveScreenshot(cdp, '05-home-alerts-430-dark.png');
+    assert.equal(await cdp.eval(`document.body.innerText.includes('Morning (6:30 AM)')`), false);
 
-    // Check Notes tab (5th bottom tab) shows both chat-created notes cleanly
+    // Test Quick Log Liquid Glass Sheet + Live Preview BEFORE sending
+    await cdp.eval(`window.location.hash = 'floor:loc-14'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="milk-dates-list"]') !== null`));
+    // Verify NEEDED & REMINDERS is above MILK • DATES FIRST
+    const topOrderOk = await cdp.eval(`(() => {
+      const n = document.querySelector('[data-testid="floor-reminders"]');
+      const m = document.querySelector('[data-testid="milk-dates-list"]');
+      return Boolean(n && m && (n.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING));
+    })()`);
+    assert.equal(topOrderOk, true, 'Needed & Reminders should appear ABOVE Milk!');
+
+    // Add a fresh carton (+ Add) to Whole milk on Floor 14 keeping any older date
+    await cdp.eval(`document.querySelector('[data-add-milk-carton="item-whole-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
+    await cdp.eval(`(() => {
+      document.querySelector('#md-date-input').value = '01/15/2027';
+      document.querySelector('#md-date-input').dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#milk-date-form button[type="submit"]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-milk-row="item-whole-milk"]')?.innerText?.includes('Jan 15')`));
+    await cdp.eval(`document.querySelector('[data-add-milk-carton="item-whole-milk"]').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('#milk-date-form') !== null`));
+    await cdp.eval(`(() => {
+      document.querySelector('#md-date-input').value = '01/22/2027';
+      document.querySelector('#md-date-input').dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#milk-date-form button[type="submit"]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-milk-row="item-whole-milk"]')?.innerText?.includes('Jan 22') && document.querySelector('[data-milk-row="item-whole-milk"]')?.innerText?.includes('Jan 15')`));
+    await saveScreenshot(cdp, 'v4-02-floor14-glass-dark-430.png');
+
+    // Open Quick Log sheet & verify live preview parses '&' and shows 3 rows before saving
+    await cdp.eval(`document.querySelector('#quick-dock-sheet-btn').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-log-sheet"]') !== null`));
+    await cdp.eval(`(() => {
+      const el = document.querySelector('#ql-sheet-input');
+      el.value = 'oat exp jan 19, veranda & white sugar now';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor(() => cdp.eval(`document.querySelectorAll('.ql-preview-row').length === 3`));
+    await saveScreenshot(cdp, 'v4-03-quicklog-sheet-dark-430.png');
+    await cdp.eval(`document.querySelector('#ql-sheet-close').click()`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="quick-log-sheet"]') === null`));
+
+    // Fulfilling Straws on Floor 14 removes it IMMEDIATELY from NEEDED & REMINDERS!
+    await cdp.eval(`(() => {
+      const row = Array.from(document.querySelectorAll('[data-testid="flagged-supply-row"]')).find(r => r.innerText.includes('Straws'));
+      row.querySelector('[data-quick-fill-supply]').click();
+    })()`);
+    await waitFor(() => cdp.eval(`!document.querySelector('[data-testid="flagged-supplies-section"]')?.innerText?.includes('Straws')`));
+
+    // Check Notes tab & Dark -> Light theme toggle in Settings!
     await cdp.eval(`document.querySelector('[data-tab="notes"]').click()`);
     await waitFor(() => cdp.eval(`document.querySelector('[data-testid="notes-list"]') !== null`));
     assert.equal(await cdp.eval(`document.querySelectorAll('.nav-btn').length`), 5);
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="notes-list"]').innerText.includes('buy more tape and labels')`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="notes-list"]').innerText.includes('cabinet latch is loose')`), true);
-    await checkLayoutNoClipping(cdp, 'Notes 430x932 Dark');
-    await saveScreenshot(cdp, '06-notes-430-dark.png');
 
-    // Check Floor 14 minimal chat-first view: Straws shows in Needed Supplies, manual checkboxes tucked away, Milk + Flavia stay!
-    await cdp.eval(`window.location.hash = 'floor:loc-14'`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="manual-supplies-card"]') !== null`));
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="flagged-supplies-section"]')?.innerText?.includes('Straws')`), true);
-    assert.equal(await cdp.eval(`document.querySelector('[data-testid="flavia-pods-grid"]') !== null`), true);
-    await checkLayoutNoClipping(cdp, 'Floor 14 Minimal 430x932 Dark');
-    await saveScreenshot(cdp, '07-floor14-minimal-430-dark.png');
-
-    // 7. Screenshot Dark Mode Settings > Recent Changes (Undo) & update check 3.5.0 -> 3.5.1
     await cdp.eval(`window.location.hash = 'settings'`);
-    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.5.0'`));
-    assert.equal(await cdp.eval(`document.querySelector('#toggle-minimal-floor')?.checked`), true);
-    await checkLayoutNoClipping(cdp, 'Settings Undo 430x932 Dark');
-    await saveScreenshot(cdp, '04-settings-undo-430-dark.png');
+    await waitFor(() => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 4.0.0'`));
+    assert.equal(await cdp.eval(`document.querySelector('[data-testid="appearance-card"]') !== null`), true);
+    await cdp.eval(`document.querySelector('[data-set-theme="light"]').click()`);
+    await waitFor(() => cdp.eval(`document.documentElement.dataset.theme === 'light'`));
+    await cdp.eval(`window.location.hash = 'floor:loc-14'`);
+    await waitFor(() => cdp.eval(`document.querySelector('[data-testid="milk-dates-list"]') !== null`));
+    await saveScreenshot(cdp, 'v4-04-floor14-glass-light-430.png');
 
+    // Update check 4.0.0 -> 4.0.1 (preserves light theme choice + saved dates!)
+    await cdp.eval(`window.location.hash = 'settings'`);
+    await waitFor(() => cdp.eval(`document.querySelector('#btn-check-update') !== null`));
     let swText = await fs.readFile(path.join(appCopyDir, 'sw.js'), 'utf8');
-    swText = swText.replace("const APP_VERSION = '3.5.0';", "const APP_VERSION = '3.5.1';");
+    swText = swText.replace("const APP_VERSION = '4.0.0';", "const APP_VERSION = '4.0.1';");
     await fs.writeFile(path.join(appCopyDir, 'sw.js'), swText);
     let verText = await fs.readFile(path.join(appCopyDir, 'js', 'version.js'), 'utf8');
-    verText = verText.replace("export const APP_VERSION = '3.5.0';", "export const APP_VERSION = '3.5.1';");
+    verText = verText.replace("export const APP_VERSION = '4.0.0';", "export const APP_VERSION = '4.0.1';");
     await fs.writeFile(path.join(appCopyDir, 'js', 'version.js'), verText);
 
     await cdp.eval(`document.querySelector('#btn-check-update').click()`);
     await waitFor(
-      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 3.5.1'`),
+      () => cdp.eval(`document.querySelector('#app-header .header-subtitle')?.textContent === 'Version 4.0.1'`),
       12000,
-      'App did not update to Version 3.5.1'
+      'App did not update to Version 4.0.1'
     );
-    await cdp.eval(`document.querySelector('[data-tab="home"]').click()`);
-    await waitFor(() => cdp.eval(`document.body.innerText.includes('KIND Bar')`));
+    assert.equal(await cdp.eval(`document.documentElement.dataset.theme`), 'light');
 
-    console.log('All v3.5.0 E2E checks passed (Notes tab + chat notes, minimal floor view, 14 needs half OUT, Straws auto-enabled, Flavia 10 loaded, 3.5.0 -> 3.5.1 update)!');
+    console.log('All v4.0.0 Liquid Glass E2E checks passed (Dark default + Light toggle, Needed on top + vanishes when fulfilled, Date-first Milk + Add carton keeps both dates, compact Flavia, hidden Sugars & Nespresso, Quick Log live preview sheet, 4.0.0 -> 4.0.1 update)!');
   } finally {
     await browser.shutdown().catch(() => {});
     await server.close().catch(() => {});

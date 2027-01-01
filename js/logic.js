@@ -1820,6 +1820,51 @@ export function addLocationExpiration(
 }
 
 /**
+ * Adds a NEW fresh milk carton alongside any existing low/older carton in the fridge.
+ * Keeps ALL existing expiration dates intact so people finish the older carton first,
+ * increases Active count by `+qty`, clears snooze/priority overrides, and returns a full Undo snapshot.
+ */
+export function addNewMilkCarton(data, locationId, itemId, newDateStr, qty = 1, now = new Date()) {
+  const location = data.locations.find((loc) => loc.id === locationId);
+  const item = data.items.find((it) => it.id === itemId);
+  if (!location || !item) return null;
+  if (!parseLocalDateString(newDateStr)) return null;
+
+  const safeQty = Number.isFinite(Number(qty)) && Number(qty) > 0 ? Number(qty) : 1;
+  const prevSlot = { ...ensureInventorySlot(location, item) };
+  const prevLastCheckedAt = location.lastCheckedAt;
+  const slot = ensureInventorySlot(location, item);
+
+  const curCount = slot.activeCount !== null && slot.activeCount > 0 ? slot.activeCount : 0;
+  slot.activeCount = Math.round((curCount + safeQty) * 2) / 2;
+  slot.alertSnoozedWorkday = null;
+  slot.milkAlertPriority = null;
+  slot.flaggedWorkday = null;
+  location.lastCheckedAt = now.toISOString();
+
+  const added = addLocationExpiration(data, locationId, itemId, newDateStr, safeQty, 'Full', now);
+  if (!added) {
+    location.inventory[itemId] = prevSlot;
+    location.lastCheckedAt = prevLastCheckedAt;
+    return null;
+  }
+
+  return {
+    entry: added,
+    newCount: slot.activeCount,
+    undoSnapshot: {
+      kind: 'inventory',
+      locationId,
+      itemId,
+      prevSlot,
+      prevLastCheckedAt,
+      addedExpirationId: added.id,
+      removedExpirations: [],
+    },
+  };
+}
+
+/**
  * Replaces a single milk carton cleanly: removes ONLY the targeted expiration entry
  * (by `expirationId`, or the soonest expiring entry if omitted), keeps sibling dates
  * for the same milk untouched, ensures Active count is at least target (Full), clears
@@ -2810,7 +2855,7 @@ function splitQuickLogClauses(rawText, now = new Date(), items = []) {
     );
 
   const rawParts = prep
-    .split(/\s*(?:[,;\n]+|\band\b|\.(?!\d))\s*/i)
+    .split(/\s*(?:[,;\n]+|\band\b|&|\.(?!\d))\s*/i)
     .map((p) => p.replace(/__HALF_N_HALF__/g, 'half and half').trim())
     .filter(Boolean);
 
@@ -3528,6 +3573,64 @@ export function clearActionHistory(data) {
 }
 
 /**
+ * Non-mutating live preview for the Quick Log composer sheet.
+ * Clones `data` safely and returns `{ ok, message, items: [{ text, tone, badge }] }`
+ * so the user sees the EXACT updates before tapping Send.
+ */
+export function previewQuickLogCommand(
+  data,
+  rawText,
+  now = new Date(),
+  { defaultLocationId = null } = {}
+) {
+  const text = String(rawText || '').trim();
+  if (!text) return { ok: false, empty: true, message: '', items: [] };
+  const clone = JSON.parse(JSON.stringify(data));
+  const res = applyQuickLogCommand(clone, text, now, { defaultLocationId, forceLargeQty: true });
+  if (!res.ok) {
+    return { ok: false, empty: false, message: res.message || 'Could not understand that yet.', items: [] };
+  }
+  const parts = Array.isArray(res.replies) && res.replies.length
+    ? res.replies
+    : [String(res.message || '').trim()].filter(Boolean);
+  const items = parts.map((p) => {
+    const low = p.toLowerCase();
+    let tone = 'blue';
+    let badge = 'Update';
+    if (low.includes('out everywhere') || low.includes('fully out')) {
+      tone = 'purple';
+      badge = 'Out all';
+    } else if (low.includes('out (0)')) {
+      tone = 'purple';
+      badge = 'OUT (0)';
+    } else if (low.includes('needed now')) {
+      tone = 'red';
+      badge = 'Now';
+    } else if (low.includes('next run')) {
+      tone = 'orange';
+      badge = 'Next run';
+    } else if (low.includes('can wait')) {
+      tone = 'blue';
+      badge = 'Wait';
+    } else if (low.startsWith('saved note')) {
+      tone = 'blue';
+      badge = 'Note';
+    } else if (low.includes('exp ')) {
+      tone = 'blue';
+      badge = '+ Date';
+    } else if (low.includes('low')) {
+      tone = 'orange';
+      badge = 'Low';
+    } else if (low.includes('fine') || low.includes('stocked') || low.includes('replaced')) {
+      tone = 'green';
+      badge = 'Done';
+    }
+    return { text: p, tone, badge };
+  });
+  return { ok: true, empty: false, message: res.message, items };
+}
+
+/**
  * Parses natural phrases typed/dictated into Quick Log (100% offline).
  * Supports multi-item sentences, dictation/typo tolerance, throwing out expired dates,
  * optional open-floor defaultLocationId, large-quantity confirmation guard, and full Undo.
@@ -3731,7 +3834,7 @@ export function applyQuickLogCommand(
   }
   recordActionHistory(data, `Quick Log: ${finalReply}`, batchSnapshot, now, { linkedQuickLogId: logEntry.id });
 
-  return { ok: true, message: finalReply, entry: logEntry };
+  return { ok: true, message: finalReply, replies, entry: logEntry };
 }
 
 export function undoQuickLogEntry(data, logId) {

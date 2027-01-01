@@ -1246,6 +1246,7 @@ export function createInitialData(now = new Date()) {
       alwaysShowWeeklyClean: false,
       alwaysShowFridayReserve: false,
       minimalFloorView: true,
+      themeMode: 'dark',
     },
     machineTypes: createSeedMachineTypes(),
     categories: createSeedCategories(),

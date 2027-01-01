@@ -7,5 +7,5 @@
  * 3. Only increase DATA_VERSION if you change the structure of saved data
  *    and add a matching upgrade step in js/storage.js.
  */
-export const APP_VERSION = '3.5.0';
-export const DATA_VERSION = 14;
+export const APP_VERSION = '4.0.0';
+export const DATA_VERSION = 15;
